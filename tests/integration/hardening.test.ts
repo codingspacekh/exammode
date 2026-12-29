@@ -9,7 +9,7 @@ import { TOKEN_HEADER } from '@contracts/network/http';
 import { uploadOf } from '@contracts/network/messages';
 import { hashFile } from '@infrastructure/fs/files';
 import { WRONG_CODES } from '@application/teacher/wrong-codes';
-import { later } from './helpers';
+import { later } from '../support/helpers';
 
 /**
  * What a computer on the classroom network can't do to the teacher's laptop (the review before v1.0): stop it,

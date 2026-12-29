@@ -8,7 +8,7 @@ import { launch as start, type Folders } from '@application/student/launcher';
 import { findExe, type LauncherIo } from '@domain/profiles/find';
 import type { AppProfile } from '@domain/profiles/schema';
 import { appSettings } from '@infrastructure/fs/app-settings';
-import { tempFolder } from './helpers';
+import { tempFolder } from '../support/helpers';
 
 const launch = (profile: AppProfile, folders: Folders, io: LauncherIo) => start(profile, folders, io, appSettings);
 

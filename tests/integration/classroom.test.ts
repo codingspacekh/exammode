@@ -11,7 +11,7 @@ import { WRONG_CODES } from '@application/teacher/wrong-codes';
 import { createRoom, openRoom } from '../../src/main/compose/teacher';
 import { newIncoming, receive, type Received } from '@infrastructure/fs/hand-ins';
 import type { Store } from '@infrastructure/persistence/store';
-import { at, openStore, tempFolder, year10 } from './helpers';
+import { at, openStore, tempFolder, year10 } from '../support/helpers';
 
 const v = 1;
 const MIN = 60_000;

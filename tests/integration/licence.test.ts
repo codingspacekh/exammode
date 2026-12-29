@@ -6,7 +6,7 @@ import { issue, licenceKeys } from '@infrastructure/crypto/licence';
 import { licenceFiles } from '@infrastructure/fs/licence-files';
 import { parseRequest, type Trust } from '@domain/trust/licence';
 import { TeacherLicence, licenceLine, type Vault } from '@application/licence/licence';
-import { tempFolder } from './helpers';
+import { tempFolder } from '../support/helpers';
 
 const author = newKeyPair();
 const trust = { authorKeys: [author.publicKey] };

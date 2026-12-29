@@ -13,7 +13,7 @@ import { MAX_PACKET } from '@infrastructure/network/beacon';
 import { teacherDesk } from '../../src/main/compose/teacher';
 import { studentExam, studentFlow, studentSession } from '../../src/main/compose/student';
 import type { LabNetwork } from '@infrastructure/network/classroom-network';
-import { eventually, later, tempFolder } from './helpers';
+import { eventually, later, tempFolder } from '../support/helpers';
 
 const author = newKeyPair();
 const trust: Trust = { authorKeys: [author.publicKey] };

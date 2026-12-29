@@ -13,7 +13,7 @@ import type { SessionEvent } from '@application/student/session';
 import { broadcastAddresses } from '@infrastructure/network/beacon';
 import { EARLIER } from '@application/teacher/student-files';
 import { studentSession } from '../../src/main/compose/student';
-import { later } from './helpers';
+import { later } from '../support/helpers';
 
 const v = 1;
 const laptop = new HttpTeacherLaptop();

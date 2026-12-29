@@ -9,7 +9,7 @@ import { Guard, type GuardOptions, type System, type Watched } from '@applicatio
 import { alive, JournalFile } from '@infrastructure/guard/journal-file';
 import { planAsked, type LockAsk } from '@domain/lockdown/plan';
 import { GuardClient, MAX_LINE, serve } from '@infrastructure/guard/channel';
-import { eventually, later, tempFolder } from './helpers';
+import { eventually, later, tempFolder } from '../support/helpers';
 
 /** A computer as plain data (the journal's own model), which can be told to fail. */
 class FakeSystem implements System {

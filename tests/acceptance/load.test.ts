@@ -6,7 +6,7 @@ import type { FromStudent } from '@contracts/network/messages';
 import type { Classroom } from '@application/teacher/classroom';
 import { teacherDesk } from '../../src/main/compose/teacher';
 import type { TeacherDesk } from '@application/teacher/desk';
-import { tempFolder } from '../integration/helpers';
+import { tempFolder } from '../support/helpers';
 
 /**
  * N-03, with room to grow: the teacher's laptop with 100 students in one exam, a lab's worth of installed-app

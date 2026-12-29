@@ -11,7 +11,7 @@ import { studentFlow } from '../../src/main/compose/student';
 import type { LockEvents, LockInfo, Lockdown } from '@application/student/lockdown';
 import type { TeacherDesk } from '@application/teacher/desk';
 import { teacherDesk, type DeskSetup } from '../../src/main/compose/teacher';
-import { eventually, later, tempFolder } from './helpers';
+import { eventually, later, tempFolder } from '../support/helpers';
 
 /** M3: the teacher's side and the student's side as the app runs them, without their windows, on this computer. */
 const FORM: ExamForm = {

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { Attempt } from '@domain/session/attempt';
 import { Store } from '@infrastructure/persistence/store';
-import { at, openStore, tempFolder, year10 } from './helpers';
+import { at, openStore, tempFolder, year10 } from '../support/helpers';
 
 const sha = (c: string) => c.repeat(64);
 

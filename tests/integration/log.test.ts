@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { fileLog } from '@infrastructure/log';
-import { tempFolder } from './helpers';
+import { tempFolder } from '../support/helpers';
 
 describe('the log file', () => {
   const at = () => new Date('2026-11-14T08:30:00Z');

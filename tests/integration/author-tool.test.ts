@@ -7,7 +7,7 @@ import { newKeyPair } from '@infrastructure/crypto/keys';
 import { checkLicence } from '@infrastructure/crypto/licence';
 import { requestText } from '@domain/trust/licence';
 import { fileName, give, init, issued, publicKey, read } from '../../scripts/licence/author';
-import { tempFolder } from './helpers';
+import { tempFolder } from '../support/helpers';
 
 const PASS = 'a long passphrase';
 /** (as `npm run licence` runs it; `npx` itself can't be started this way on Windows) */
