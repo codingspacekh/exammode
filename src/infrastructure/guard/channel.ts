@@ -8,26 +8,17 @@
 import { createConnection, createServer, type Server, type Socket } from 'node:net';
 import { z } from 'zod';
 import type { Change } from '@domain/lockdown/journal';
-import { lockAsk, type LockAsk } from '@domain/lockdown/plan';
-import type { Answer, Guard, Watched } from '@application/guard/guard';
+import type { LockAsk } from '@domain/lockdown/plan';
+import { GUARD_PORT, request, type Ask, type Body, type Reply, type Request, type Watched } from '@contracts/guard/channel';
+import type { GuardService } from '@application/ports/guard';
+
+export type { Ask, Reply, Request };
 
 /** Where the Guard listens: a port of this computer's own, or (in the tests) a socket file. */
 export type Endpoint = string | { host: string; port: number };
-export const GUARD: Endpoint = { host: '127.0.0.1', port: 47802 };
+export const GUARD: Endpoint = { host: '127.0.0.1', port: GUARD_PORT };
 
 const id = z.int().nonnegative();
-const pid = z.int().positive();
-const text = z.string().min(1);
-export const request = z.discriminatedUnion('type', [
-  z.object({ id, pid, type: z.literal('lock'), lock: lockAsk, secret: text }),
-  z.object({ id, pid, type: z.literal('unlock'), secret: text }),
-  z.object({ id, pid, type: z.literal('status') }),
-  z.object({ id, pid, type: z.literal('watch'), secret: text, runId: z.uuid(), token: text.max(200), instanceId: text.max(200), pc: text.max(80), teacher: z.object({ host: text.max(255), port: z.int().min(1).max(65_535) }) }),
-]);
-export type Request = z.infer<typeof request>;
-type Ask = Request extends infer R ? (R extends Request ? Omit<R, 'id' | 'pid'> : never) : never;
-type Body = Answer | { ok: true; locked: boolean; changes: number; watching?: number } | { ok: false; why: 'notExamMode' | 'invalid' };
-export type Reply = { id: number } & Body;
 
 /** Reads a stream of lines, however they were cut on the way. */
 function lines(socket: Socket, each: (line: string) => void): void {
@@ -47,7 +38,7 @@ export interface Caller { pid: number; image: string }
  *  `callerOf`: the process at the other end, if it is the installed ExamMode.exe (D10) — found from the connection
  *  itself; what the caller says its process is (`claimed`) is only for where the system can't tell (the tests).
  *  `planFor`: the changes for what was asked: the Guard makes the plan, a caller never hands it one. */
-export function serve(guard: Guard, at: Endpoint, callerOf: (socket: Socket, claimed: number) => Caller | undefined, planFor: (ask: LockAsk, caller: Caller) => Change[]): Promise<Server> {
+export function serve(guard: GuardService, at: Endpoint, callerOf: (socket: Socket, claimed: number) => Caller | undefined, planFor: (ask: LockAsk, caller: Caller) => Change[]): Promise<Server> {
   const server = createServer((socket) => {
     socket.on('error', () => undefined);
     const say = (reply: Reply): void => void socket.write(`${JSON.stringify(reply)}\n`);
@@ -74,7 +65,7 @@ export function serve(guard: Guard, at: Endpoint, callerOf: (socket: Socket, cla
   });
 }
 
-async function answer(guard: Guard, msg: Request, caller: Caller, planFor: (ask: LockAsk, caller: Caller) => Change[]): Promise<Body> {
+async function answer(guard: GuardService, msg: Request, caller: Caller, planFor: (ask: LockAsk, caller: Caller) => Change[]): Promise<Body> {
   switch (msg.type) {
     case 'lock': return guard.lock(planFor(msg.lock, caller), msg.secret);
     case 'unlock': return guard.unlock(msg.secret);

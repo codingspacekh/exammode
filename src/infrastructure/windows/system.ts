@@ -4,7 +4,7 @@
  * tests hold the two together (T6, T7).
  */
 import type { Change, FirewallProfile, JournalEntry } from '@domain/lockdown/journal';
-import type { System } from '@application/guard/guard';
+import type { System } from '@application/ports/guard';
 import { explorerRunning, startExplorer, stopExplorer } from './explorer';
 import { Firewall } from './firewall';
 import { readValue, writeValue } from './registry';

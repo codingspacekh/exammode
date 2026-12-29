@@ -21,6 +21,7 @@ import { prepareSessions, startInUserSession } from '@infrastructure/windows/ses
 import { ownerOfConnection } from '@infrastructure/windows/tcp';
 import { WindowsSystem } from '@infrastructure/windows/system';
 import { Guard } from '@application/guard/guard';
+import { alive, JournalFile } from '@infrastructure/guard/journal-file';
 import { GUARD, serve } from '@infrastructure/guard/channel';
 import { ERRORS, urlOf } from '@contracts/network/http';
 
@@ -40,7 +41,8 @@ await prepareProcesses();
 const service = await prepareSessions();
 
 const guard = new Guard({
-  journal,
+  journal: new JournalFile(journal),
+  alive,
   system: new WindowsSystem(),
   // F-20: the teacher's laptop is told at once; a few tries, as its network may just be coming back
   report: async (watched, stopped) => {

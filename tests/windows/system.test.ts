@@ -8,6 +8,7 @@ import type { Change } from '@domain/lockdown/journal';
 import { plan } from '@domain/lockdown/plan';
 import type { Stopped } from '@contracts/network/messages';
 import { Guard } from '@application/guard/guard';
+import { alive, JournalFile } from '@infrastructure/guard/journal-file';
 import { explorerRunning } from '@infrastructure/windows/explorer';
 import { Firewall } from '@infrastructure/windows/firewall';
 import { readValue, writeValue } from '@infrastructure/windows/registry';
@@ -110,13 +111,13 @@ describe.runIf(windows)('M4 locking a real computer and putting it back (N-04, F
   }, 2 * MIN);
   afterAll(async () => {
     // whatever a failed test left behind
-    await new Guard({ journal: join(folder, 'journal.json'), system }).recover();
+    await new Guard({ journal: new JournalFile(join(folder, 'journal.json')), alive, system }).recover();
     await rm(folder, { recursive: true, force: true });
   }, 3 * MIN);
 
   it('F-21 after unlock, the firewall, the policies and Explorer are as before; while locked, only ExamMode reaches the internet', async () => {
     const journal = join(folder, 'journal.json');
-    const guard = new Guard({ journal, system });
+    const guard = new Guard({ journal: new JournalFile(journal), alive, system });
     const before = await snapshot();
     expect(reaches(await curl())).toBe(true);
 
@@ -145,10 +146,10 @@ describe.runIf(windows)('M4 locking a real computer and putting it back (N-04, F
   it('N-04 the Guard undoes a journal left by a killed ExamMode, at its next start', async () => {
     const journal = join(folder, 'journal.json');
     const before = await snapshot();
-    expect(await new Guard({ journal, system }).lock(changes, 's3cret')).toEqual({ ok: true });
+    expect(await new Guard({ journal: new JournalFile(journal), alive, system }).lock(changes, 's3cret')).toEqual({ ok: true });
     expect(await explorerRunning()).toBe(false);
     // a new Guard, as after a restart: it knows nothing but the journal
-    expect(await new Guard({ journal, system }).recover()).toBeGreaterThan(10);
+    expect(await new Guard({ journal: new JournalFile(journal), alive, system }).recover()).toBeGreaterThan(10);
     expect(await snapshot()).toEqual(before);
     expect(await explorerRunning()).toBe(true);
   }, 6 * MIN);
@@ -157,7 +158,7 @@ describe.runIf(windows)('M4 locking a real computer and putting it back (N-04, F
     const journal = join(folder, 'journal.json');
     const before = await snapshot();
     const told: Stopped[] = [];
-    const guard = new Guard({ journal, system, watchMs: 200, report: async (_w, stopped) => void told.push(stopped) });
+    const guard = new Guard({ journal: new JournalFile(journal), alive, system, watchMs: 200, report: async (_w, stopped) => void told.push(stopped) });
     // a program that stands in for ExamMode
     const examMode = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
     try {

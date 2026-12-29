@@ -2,28 +2,22 @@
  * The Guard's rules (architecture §2.4 step 3, D9, N-04, F-20), without Windows: the journal on disk, and what is
  * done with it. Every change is written down *before* it is made and undone in reverse order — on unlock, when
  * ExamMode's process ends without unlocking, and at every start of the Guard (so: at every boot). What changes a
- * computer is a `System`: real Windows in the service (src/infrastructure/windows), plain data in the tests.
+ * computer is a `System` and the journal is a `Journal` (application/ports/guard): real Windows and a real file in
+ * the service, plain data in the tests.
  */
-import { appendFile, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { parseJournal, serialize, type Change, type JournalEntry } from '@domain/lockdown/journal';
 import { PROTOCOL_VERSION, type Stopped } from '@contracts/network/messages';
+import type { Answer, Status, Watched } from '@contracts/guard/channel';
+import type { GuardService, Journal, System } from '../ports/guard';
 
-/** The parts of a computer the lockdown changes: what a target is now, and making a change. */
-export interface System {
-  read(target: Pick<Change, 'kind' | 'target'>): Promise<JournalEntry['before']>;
-  apply(change: Change): Promise<void>;
-}
-
-/** The ExamMode the Guard watches, and what to tell the teacher's laptop if it stops (§2.7). */
-export interface Watched { pid: number; runId: string; token: string; instanceId: string; pc: string; teacher: { host: string; port: number } }
+export type { Answer, System, Watched };
 
 export interface GuardOptions {
-  /** the journal: C:\ProgramData\ExamMode\journal.json */
-  journal: string;
+  journal: Journal;
   system: System;
   now?: () => number;
   /** is this process still running? */
-  alive?: (pid: number) => boolean;
+  alive: (pid: number) => boolean;
   /** tells the teacher's laptop that ExamMode stopped (HTTP POST /stopped) */
   report?: (watched: Watched, stopped: Stopped) => Promise<void>;
   /** starts ExamMode again in the student's session, to say why it is locked out (screen 10) */
@@ -34,13 +28,11 @@ export interface GuardOptions {
   retryMs?: number;
 }
 
-export type Answer = { ok: true } | { ok: false; why: 'locked' | 'secret' | 'failed'; detail?: string };
-
-export class Guard {
+export class Guard implements GuardService {
   private secret?: string;
   private watched?: Watched;
-  private timer?: NodeJS.Timeout;
-  private again?: NodeJS.Timeout;
+  private timer?: ReturnType<typeof setInterval>;
+  private again?: ReturnType<typeof setInterval>;
   private busy: Promise<unknown> = Promise.resolve();
   private readonly now: () => number;
 
@@ -58,7 +50,7 @@ export class Guard {
     });
   }
 
-  async status(): Promise<{ locked: boolean; changes: number; watching?: number }> {
+  async status(): Promise<Status> {
     const entries = await this.entries();
     return { locked: entries.length > 0, changes: entries.length, watching: this.watched?.pid };
   }
@@ -119,7 +111,7 @@ export class Guard {
   look(): Promise<void> {
     return this.inTurn(async () => {
       const watched = this.watched;
-      if (!watched || (this.options.alive ?? alive)(watched.pid)) return;
+      if (!watched || this.options.alive(watched.pid)) return;
       this.forget();
       const stopped: Stopped = { v: PROTOCOL_VERSION, type: 'stopped', token: watched.token, pc: watched.pc, instanceId: watched.instanceId, at: this.now() };
       // the computer is put back whether or not the teacher's laptop could be told
@@ -152,19 +144,12 @@ export class Guard {
   }
 
   private async entries(): Promise<JournalEntry[]> {
-    const text = await readFile(this.options.journal, 'utf8').catch(() => '');
-    return parseJournal(text).entries;
+    return parseJournal(await this.options.journal.read()).entries;
   }
 
   /** An entry is on the disk for good before its change is made. */
-  private async write(entry: JournalEntry): Promise<void> {
-    await appendFile(this.options.journal, serialize(entry));
-    const file = await open(this.options.journal, 'r+');
-    try {
-      await file.sync();
-    } finally {
-      await file.close();
-    }
+  private write(entry: JournalEntry): Promise<void> {
+    return this.options.journal.append(serialize(entry));
   }
 
   /** Undoes entries, the last first. One that can't be undone now stays in the journal for the next try; the
@@ -178,8 +163,8 @@ export class Guard {
         stay.unshift(entry);
       }
     }
-    if (stay.length === 0) await rm(this.options.journal, { force: true });
-    else await writeFile(this.options.journal, stay.map(serialize).join(''));
+    if (stay.length === 0) await this.options.journal.remove();
+    else await this.options.journal.replace(stay.map(serialize).join(''));
     return stay.length;
   }
 
@@ -188,16 +173,5 @@ export class Guard {
     const done = this.busy.then(work);
     this.busy = done.catch(() => undefined);
     return done;
-  }
-}
-
-/** Is a process running? (Signal 0 asks without sending anything.) */
-export function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    // no such process; EPERM would mean it is there but not ours to signal
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
   }
 }

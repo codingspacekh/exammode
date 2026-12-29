@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vitest';
 import { apply, read, type Change, type SystemState } from '@domain/lockdown/journal';
 import { plan } from '@domain/lockdown/plan';
 import type { Stopped } from '@contracts/network/messages';
-import { alive, Guard, type GuardOptions, type System, type Watched } from '@application/guard/guard';
+import { Guard, type GuardOptions, type System, type Watched } from '@application/guard/guard';
+import { alive, JournalFile } from '@infrastructure/guard/journal-file';
 import { planAsked, type LockAsk } from '@domain/lockdown/plan';
 import { GuardClient, serve } from '@infrastructure/guard/channel';
 import { eventually, later, tempFolder } from './helpers';
@@ -44,7 +45,7 @@ const WATCHED: Watched = { pid: 4242, runId: 'run-1', token: 't-1', instanceId: 
 async function guard(over: Partial<GuardOptions> = {}) {
   const journal = join(await tempFolder(), 'journal.json');
   const system = new FakeSystem(before());
-  const g = new Guard({ journal, system, now: () => 1_800_000_000_000, watchMs: 10, ...over });
+  const g = new Guard({ journal: new JournalFile(journal), alive, system, now: () => 1_800_000_000_000, watchMs: 10, ...over });
   later(() => g.stop());
   return { g, system, journal, entries: () => (existsSync(journal) ? readFileSync(journal, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { kind: string; target: string; before: unknown }) : []) };
 }
@@ -104,7 +105,7 @@ describe('N-04 the Guard\'s journal: every change written down before it is made
     const first = await guard();
     await first.g.lock(PLAN, 's3cret');
     // the power goes: a new Guard, with nothing in memory, finds the journal
-    const again = new Guard({ journal: first.journal, system: first.system });
+    const again = new Guard({ journal: new JournalFile(first.journal), alive, system: first.system });
     const made = first.system.applied.length;
     expect(made).toBeGreaterThan(15);
     expect(await again.recover()).toBe(made);
@@ -117,7 +118,7 @@ describe('N-04 the Guard\'s journal: every change written down before it is made
     const { g, system, journal } = await guard();
     await g.lock(PLAN.slice(0, 3), 's3cret');
     await appendFile(journal, '{"id":4,"kind":"registry","target":"HKLM\\\\SOFTWARE\\\\School\\\\Setting","before":"the');
-    expect(await new Guard({ journal, system }).recover()).toBe(3);
+    expect(await new Guard({ journal: new JournalFile(journal), alive, system }).recover()).toBe(3);
     expect(system.state).toEqual(before());
   });
 
