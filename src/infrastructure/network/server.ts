@@ -1,7 +1,7 @@
 /**
  * The classroom server on the teacher's laptop (architecture §2.7): HTTP and WebSocket on PORTS.classroom. Its
  * routes and its errors are the contract's (src/contracts/network/http.ts); it only carries messages: every
- * decision is the Classroom's (classroom.ts).
+ * decision is the run's (`Room`, application/ports/classroom).
  */
 import { createReadStream } from 'node:fs';
 import { statfs } from 'node:fs/promises';
@@ -14,8 +14,9 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { MAX_FILE_BYTES, MAX_FILES, PROTOCOL_VERSION, inventory, parseFromStudent, stopped, updateReply, upload, type Beacon, type FromTeacher, type Inventory, type Upload } from '@contracts/network/messages';
 import { connectionOf } from '@contracts/network/connection';
 import { ERRORS, PORTS, TOKEN_HEADER, WS_PATH, matchRoute, type HttpError } from '@contracts/network/http';
-import { signBeacon, signMessage, signUpload, type Identity } from '../crypto/signed';
-import type { Classroom, Link } from '@application/teacher/classroom';
+import { signBeacon, signMessage, signUpload } from '../crypto/signed';
+import type { Link, Room } from '@application/ports/classroom';
+import type { Identity } from '@application/ports/trust';
 import { discard, incomingFolder, newIncoming, receive, type Received } from '../fs/hand-ins';
 
 export const PORT = PORTS.classroom;
@@ -77,7 +78,7 @@ export function ownAddresses(interfaces: ReturnType<typeof networkInterfaces> = 
 }
 
 export class ClassroomServer {
-  private readonly rooms = new Map<string, Classroom>();
+  private readonly rooms = new Map<string, Room>();
   private readonly http: Server;
   private readonly sockets = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
   private timer?: NodeJS.Timeout;
@@ -103,7 +104,7 @@ export class ClassroomServer {
     return (this.http.address() as AddressInfo).port;
   }
 
-  add(room: Classroom): void {
+  add(room: Room): void {
     this.rooms.set(room.id, room);
   }
 
@@ -154,7 +155,7 @@ export class ClassroomServer {
       if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(identity && nonce ? signMessage(msg, nonce, n++, identity.privateKey) : msg));
     };
     const link: Link = { send: say, close: () => ws.close(), from };
-    let room: Classroom | undefined;
+    let room: Room | undefined;
     const idle = setTimeout(() => ws.terminate(), this.options.joinWithinMs ?? JOIN_WITHIN_MS);
     ws.on('error', () => ws.terminate());
     ws.on('close', () => {
@@ -248,7 +249,7 @@ export class ClassroomServer {
     const folder = await newIncoming(this.options.handIns);
     const files: Promise<Received>[] = [];
     let meta: Upload | undefined;
-    let room: Classroom | undefined;
+    let room: Room | undefined;
     let refused: HttpError | undefined;
     const refuse = (error: HttpError): void => void (refused ??= error);
 

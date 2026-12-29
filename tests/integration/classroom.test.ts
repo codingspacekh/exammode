@@ -5,7 +5,10 @@ import { Readable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { receiptCode } from '@domain/files/receipt';
 import type { FromStudent, FromTeacher, Upload } from '@contracts/network/messages';
-import { Classroom, EARLIER, WRONG_CODES, type Link } from '@application/teacher/classroom';
+import type { Link } from '@application/ports/classroom';
+import { EARLIER } from '@application/teacher/student-files';
+import { WRONG_CODES } from '@application/teacher/wrong-codes';
+import { createRoom, openRoom } from '../../src/main/compose/teacher';
 import { newIncoming, receive, type Received } from '@infrastructure/fs/hand-ins';
 import type { Store } from '@infrastructure/persistence/store';
 import { at, openStore, tempFolder, year10 } from './helpers';
@@ -42,7 +45,7 @@ async function lesson(store: Store = openStore(), handIns?: string) {
   const clock = { now: at('08:55') };
   const { exam, byName } = await year10(store);
   const folder = handIns ?? await tempFolder();
-  const room = await Classroom.create(store, exam.id, { handIns: folder, now: () => clock.now, code: '4817' });
+  const room = await createRoom(store, exam.id, { handIns: folder, now: () => clock.now, code: '4817' });
   const id = (name: string) => byName(name).id;
   const say = (link: Link, msg: Record<string, unknown>) => room.receive(link, { v, ...msg } as FromStudent);
   const join = async (name: string, over: Record<string, unknown> = {}, link = new FakeLink()) => {
@@ -75,22 +78,22 @@ describe('F-01 F-02 F-03 joining a run', () => {
     const store = openStore();
     const { exam } = await year10(store);
     const handIns = await tempFolder();
-    const room = await Classroom.create(store, exam.id, { handIns, now: () => at('08:55') });
+    const room = await createRoom(store, exam.id, { handIns, now: () => at('08:55') });
     expect(room.view().run).toMatchObject({ title: exam.title, teacher: 'Ms Srey Leak', className: 'Year 10 A', minutes: 90, openedAt: at('08:55') });
     expect(room.view().run.code).toMatch(/^\d{4}$/);
     expect(room.view().run.folder.startsWith(join(handIns, 'Year 10 ICT — Term 1 practical exam 2026-11-12 '))).toBe(true);
     expect(existsSync(room.view().run.folder)).toBe(true);
     expect((await store.events(room.id)).map((e) => e.kind)).toEqual(['runOpened']);
     expect(room.listing()).toEqual({ runId: room.id, title: exam.title, teacher: 'Ms Srey Leak', class: 'Year 10 A', minutes: 90 });
-    await expect(Classroom.create(store, 'no-such-exam', { handIns })).rejects.toThrow();
-    await expect(Classroom.open(store, 'no-such-run', { handIns })).rejects.toThrow();
+    await expect(createRoom(store, 'no-such-exam', { handIns })).rejects.toThrow();
+    await expect(openRoom(store, 'no-such-run', { handIns })).rejects.toThrow();
   });
 
   it('F-02 the class list to pick a name from shows an email only where a name is shared', async () => {
     const store = openStore();
     const cls = await store.addClass('Year 10 A', [{ name: 'Sokha Chan', email: 'sokha1@school.edu' }, { name: 'Sokha Chan', email: 'sokha2@school.edu' }, { name: 'Dara Kim', email: 'dara@school.edu' }]);
     const exam = await store.addExam({ title: 'T', teacher: 'Ms Srey Leak', classId: cls.id, minutes: 30 }, at('08:50'));
-    const room = await Classroom.create(store, exam.id, { handIns: await tempFolder() });
+    const room = await createRoom(store, exam.id, { handIns: await tempFolder() });
     expect(room.names().map(({ name, email }) => ({ name, email }))).toEqual([
       { name: 'Dara Kim', email: undefined }, { name: 'Sokha Chan', email: 'sokha1@school.edu' }, { name: 'Sokha Chan', email: 'sokha2@school.edu' },
     ]);
@@ -645,7 +648,7 @@ describe('N-03 N-05 the live view and a restart', () => {
     // the laptop is off for five minutes
     const clock = { now: at('09:15') };
     const store = openStore(path);
-    const room = await Classroom.open(store, first.room.id, { handIns, now: () => clock.now });
+    const room = await openRoom(store, first.room.id, { handIns, now: () => clock.now });
     const state = (name: string) => room.view().students.find((s) => s.id === first.id(name))!;
     expect(room.view().run).toMatchObject({ code: '4817', startedAt: at('09:00'), endsAt: at('10:30') });
     expect(state('Dara Kim')).toMatchObject({ state: 'inExam', pc: 'PC-07', connected: false });

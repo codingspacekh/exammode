@@ -9,7 +9,8 @@ import { runChecks, type AppToClose } from '@domain/lockdown/checks';
 import type { StudentFlow } from '@application/student/flow';
 import { studentFlow } from '../../src/main/compose/student';
 import type { LockEvents, LockInfo, Lockdown } from '@application/student/lockdown';
-import { TeacherDesk, type DeskOptions } from '@application/teacher/desk';
+import type { TeacherDesk } from '@application/teacher/desk';
+import { teacherDesk, type DeskSetup } from '../../src/main/compose/teacher';
 import { eventually, later, tempFolder } from './helpers';
 
 /** M3: the teacher's side and the student's side as the app runs them, without their windows, on this computer. */
@@ -67,7 +68,7 @@ const INSTALLED: Record<string, Installed> = {
   'PC-03': { profiles: ['word'], apps: [GIMP] },
 };
 
-async function lab(over: Partial<DeskOptions> = {}, lockdown?: Lockdown, trust?: Trust) {
+async function lab(over: Partial<DeskSetup> = {}, lockdown?: Lockdown, trust?: Trust) {
   const root = await tempFolder();
   const clock = { ahead: 0 };
   const now = () => Date.now() + clock.ahead;
@@ -78,13 +79,13 @@ async function lab(over: Partial<DeskOptions> = {}, lockdown?: Lockdown, trust?:
     return flow;
   };
   const flows = [await student('PC-14'), await student('PC-03')];
-  const options: DeskOptions = {
+  const options: DeskSetup = {
     db: join(root, 'exammode.db'), handIns: join(root, 'Hand-ins'), port: 0, now, tickMs: 30, refreshMs: 0,
     // every lab computer on this one: the beacon is sent to each listener's own port
     beacon: { everyMs: 50, port: flows[0]!.discoveryPort, targets: () => ['127.0.0.1'] }, ...over,
   };
   const open = async () => {
-    const desk = await TeacherDesk.open(options);
+    const desk = await teacherDesk(options);
     later(() => desk.close());
     return desk;
   };
@@ -462,7 +463,7 @@ describe('M3 an exam from the lobby to the receipts', () => {
     // F-42 after the end: the screen is the list of hand-ins, and the log is a spreadsheet
     await desk.end();
     await eventually(() => expect(desk.state().screen).toBe('ended'));
-    const csv = desk.logCsv().split('\r\n');
+    const csv = (await desk.logCsv()).split('\r\n');
     expect(csv[0]).toContain('Time,Student,Computer,What happened,Details');
     expect(csv.some((row) => row.includes(',Sokha Chan,PC-14,letBackIn,reason: Pressed Leave by mistake'))).toBe(true);
     expect(desk.folderOf(card(desk, 'Sokha Chan').id)).toBe(join(desk.folder!, 'Sokha Chan'));
@@ -500,7 +501,7 @@ describe('M3 an exam from the lobby to the receipts', () => {
 
   it('a second ExamMode in teacher mode on the same port says so instead of opening', async () => {
     const { desk, options } = await lab();
-    await expect(TeacherDesk.open({ ...options, db: join(await tempFolder(), 'other.db'), port: desk.port })).rejects.toThrow(/EADDRINUSE/);
+    await expect(teacherDesk({ ...options, db: join(await tempFolder(), 'other.db'), port: desk.port })).rejects.toThrow(/EADDRINUSE/);
   });
 });
 

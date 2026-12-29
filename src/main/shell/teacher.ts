@@ -4,13 +4,14 @@
  */
 import { fileLog } from '@infrastructure/log';
 import { devEnv } from './env';
-import type { Identity } from '@infrastructure/crypto/signed';
+import type { Identity } from '@application/ports/trust';
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { app, BrowserWindow, dialog, shell } from 'electron';
 import type { ExamForm } from '@contracts/ipc/teacher';
 import { hostOf } from '@domain/browser/sites';
-import { TeacherDesk } from '@application/teacher/desk';
+import type { TeacherDesk } from '@application/teacher/desk';
+import { teacherDesk } from '../compose/teacher';
 import { createWindow, serve } from './windows';
 
 const number = (text: string | undefined): number | undefined => (text ? Number(text) : undefined);
@@ -43,7 +44,7 @@ export async function runTeacher(identity?: Identity): Promise<void> {
   mkdirSync(handIns, { recursive: true });
   let desk: TeacherDesk;
   try {
-    desk = await TeacherDesk.open({
+    desk = await teacherDesk({
       db: join(app.getPath('userData'), 'exammode.db'), handIns, port: number(env.EXAMMODE_PORT),
       beacon: { port: number(env.EXAMMODE_BEACON_PORT), targets: env.EXAMMODE_BEACON_TO ? () => env.EXAMMODE_BEACON_TO!.split(',') : undefined },
       record: recordHosts, identity, log,
@@ -93,7 +94,7 @@ export async function runTeacher(identity?: Identity): Promise<void> {
       // (tests say where; a teacher is asked)
       const path = env.EXAMMODE_EXPORT ?? (await dialog.showSaveDialog(win, { title: 'Export the log', defaultPath: join(desk.folder ?? handIns, 'Log.csv'), filters: [{ name: 'Spreadsheet (CSV)', extensions: ['csv'] }] })).filePath;
       if (!path) return undefined;
-      writeFileSync(path, desk.logCsv());
+      writeFileSync(path, await desk.logCsv());
       return path;
     },
   }, () => [win]);

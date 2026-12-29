@@ -7,11 +7,10 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { and, asc, desc, eq, gt, isNull } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/sqlite-proxy';
-import type { Website } from '@domain/browser/sites';
-import type { ExamApp } from '@domain/profiles/exam-apps';
 import type { Installed } from '@domain/profiles/inventory';
 import type { FileMeta } from '@contracts/network/messages';
 import type { Attempt, HandInHow } from '@domain/session/attempt';
+import type { FileKind, LogEntry, NewExam, NewStudent, SavedAttempt, TeacherStore } from '@application/ports/teacher-store';
 import { migrations } from './migrations/index';
 import * as schema from './schema';
 
@@ -23,19 +22,12 @@ export type ExamRow = typeof schema.exams.$inferSelect;
 export type RunRow = typeof schema.runs.$inferSelect;
 export type EventRow = typeof schema.events.$inferSelect;
 export type FileRow = typeof schema.handinFiles.$inferSelect;
-export type FileKind = FileRow['kind'];
-
-export interface NewStudent { name: string; email?: string; number?: number }
-export interface NewExam { title: string; teacher: string; classId: string; minutes: number; websites?: Website[]; apps?: ExamApp[] }
 export type ExamFileRow = typeof schema.examFiles.$inferSelect;
 export interface RunInfo { run: RunRow; exam: ExamRow; className: string }
-export interface LogEntry { studentId?: string; pc?: string; at: number; kind: string; details: Record<string, unknown> }
-/** An attempt as it is kept: the rules' attempt, and what the classroom adds to it. */
-export interface SavedAttempt { id: number; attempt: Attempt; token?: string; receipt?: string }
 
 const orUndefined = <T>(value: T | null): T | undefined => value ?? undefined;
 
-export class Store {
+export class Store implements TeacherStore {
   private readonly sqlite: DatabaseSync;
   private readonly db;
 

@@ -10,8 +10,9 @@ import { issue } from '@infrastructure/crypto/licence';
 import { type Trust } from '@domain/trust/licence';
 import { signMessage, type Identity } from '@infrastructure/crypto/signed';
 import { MAX_PACKET } from '@infrastructure/network/beacon';
-import { TeacherDesk } from '@application/teacher/desk';
+import { teacherDesk } from '../../src/main/compose/teacher';
 import { studentExam, studentFlow, studentSession } from '../../src/main/compose/student';
+import type { LabNetwork } from '@infrastructure/network/classroom-network';
 import { eventually, later, tempFolder } from './helpers';
 
 const author = newKeyPair();
@@ -28,7 +29,7 @@ async function room(teacher?: Identity, believes: Trust = trust) {
   const flow = studentFlow({ pc: 'PC-14', examRoot: join(root, 'Exam'), bootId: 'boot', remember: join(root, 'exam.json'), discoveryPort: 0, trust: believes, timing: { beatMs: 40, retryMs: 40, clockMs: 20, graceMs: 40 } });
   await flow.start();
   later(() => flow.stop());
-  const desk = await TeacherDesk.open({ db: join(root, 'exammode.db'), handIns: join(root, 'Hand-ins'), port: 0, tickMs: 30, refreshMs: 0, identity: teacher, beacon: { everyMs: 50, port: flow.discoveryPort, targets: () => ['127.0.0.1'] } });
+  const desk = await teacherDesk({ db: join(root, 'exammode.db'), handIns: join(root, 'Hand-ins'), port: 0, tickMs: 30, refreshMs: 0, identity: teacher, beacon: { everyMs: 50, port: flow.discoveryPort, targets: () => ['127.0.0.1'] } });
   later(() => desk.close());
   expect(await desk.openExam(FORM)).toBeUndefined();
   return { root, flow, desk };
@@ -42,7 +43,7 @@ describe('F-44 only a licensed teacher\'s exam, and only that teacher\'s laptop'
     await eventually(() => expect(flow.state().found).toMatchObject([{ title: 'Term 1', teacherKey: teacher.licence.key }]));
     // the announcement fits in one packet with room to spare — also with the longest title, names and school,
     // in Khmer (three bytes a letter)
-    const [listing] = desk['server'].listings();
+    const [listing] = (desk['ports'].network as LabNetwork)['server'].listings();
     expect(Buffer.byteLength(JSON.stringify(listing))).toBeLessThan(900);
     const longest = { ...listing!, title: 'ក'.repeat(100), teacher: 'ក'.repeat(60), class: 'ក'.repeat(60) };
     expect(Buffer.byteLength(JSON.stringify(longest))).toBeLessThan(MAX_PACKET);

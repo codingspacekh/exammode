@@ -36,14 +36,6 @@ export const guardRoot = restrict(no(['electron', 'react', 'react-dom'], GUARD),
 const RENDERER = 'The renderer reaches the system only through the preload API (architecture §2.2).';
 export const renderer = restrict(no(['electron', 'koffi', ...nodeBuiltins], RENDERER), ['node:*', 'electron/*'], RENDERER);
 
-/** Files that still break the layers: they do I/O themselves or reach a use case from an adapter. The refactor's
- *  phase 3 moves their I/O behind ports (src/application/ports) and takes each one off this list. Never add to it. */
-export const NOT_YET_LAYERED = [
-  'src/application/teacher/classroom.ts',
-  'src/application/teacher/desk.ts',
-  'src/infrastructure/network/server.ts',
-];
-
 export const controls = {
   'no-restricted-syntax': ['error',
     { selector: "JSXOpeningElement[name.name='select']", message: 'Use Select from src/renderer/components/ui — never a native <select> (N-07).' },
@@ -67,6 +59,5 @@ export default tseslint.config(
   { files: ['src/infrastructure/**/*.ts'], rules: infrastructure },
   { files: ['src/guard/**/*.ts'], rules: guardRoot },
   { files: ['src/renderer/**/*.{ts,tsx}'], rules: renderer },
-  { files: NOT_YET_LAYERED, rules: { 'layers/imports': 'off', 'no-restricted-imports': 'off', 'no-restricted-globals': 'off' } },
   { files: ['src/renderer/**/*.tsx'], ignores: ['src/renderer/components/ui/**'], rules: controls },
 );

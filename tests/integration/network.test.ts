@@ -11,7 +11,7 @@ import { BACKUP_MS } from '@application/student/exam';
 import { uploadOf } from '@contracts/network/messages';
 import type { SessionEvent } from '@application/student/session';
 import { broadcastAddresses } from '@infrastructure/network/beacon';
-import { EARLIER } from '@application/teacher/classroom';
+import { EARLIER } from '@application/teacher/student-files';
 import { studentSession } from '../../src/main/compose/student';
 import { later } from './helpers';
 

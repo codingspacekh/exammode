@@ -4,8 +4,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { ExamForm, TeacherState } from '@contracts/ipc/teacher';
 import type { FromStudent } from '@contracts/network/messages';
 import type { Classroom } from '@application/teacher/classroom';
-import { TeacherDesk } from '@application/teacher/desk';
-import type { Store } from '@infrastructure/persistence/store';
+import { teacherDesk } from '../../src/main/compose/teacher';
+import type { TeacherDesk } from '@application/teacher/desk';
 import { tempFolder } from '../integration/helpers';
 
 /**
@@ -28,8 +28,8 @@ const v = 1;
 describe('N-03 the teacher\'s laptop under load', () => {
   it('100 students, 40 computers\' apps, a 20,000-event log: the screens are brought up to date in milliseconds, a few times a second', async () => {
     const root = await tempFolder();
-    desk = await TeacherDesk.open({ db: join(root, 'exammode.db'), handIns: join(root, 'Hand-ins'), port: 0, tickMs: 0, beacon: { everyMs: 60_000, targets: () => [] } });
-    const store = desk['store'] as Store;
+    desk = await teacherDesk({ db: join(root, 'exammode.db'), handIns: join(root, 'Hand-ins'), port: 0, tickMs: 0, beacon: { everyMs: 60_000, targets: () => [] } });
+    const { store } = desk['ports'];
     const app = (i: number) => ({ name: `App ${i}`, publisher: 'Someone', version: '1.0', exe: `C:\\Program Files\\App ${i}\\app${i}.exe` });
     for (let pc = 0; pc < 40; pc++) await store.saveInventory(`PC-${pc}`, { profiles: ['word', 'excel'], apps: Array.from({ length: 300 }, (_, i) => app(i)) }, 1);
     expect(await desk.openExam(FORM)).toBeUndefined();
@@ -49,6 +49,9 @@ describe('N-03 the teacher\'s laptop under load', () => {
       await store.log(room.id, Array.from({ length: 1000 }, (_, i) => ({ studentId: students[i % STUDENTS]!.id, pc: `PC-${i % STUDENTS}`, at: 1000 + i, kind: 'pageBlocked', details: { url: `https://example.com/${batch}/${i}` } })));
     }
     await desk['refresh']();
+    // F-42 the screens have the newest part of the log; the exported one is whole
+    expect(desk.state().events.length).toBeLessThan(20_000);
+    expect((await desk.logCsv()).split('\r\n').filter((row) => row.includes(',pageBlocked,'))).toHaveLength(20_000);
 
     // measured from here: how long each look takes, how many there are, how much goes to the screens
     const builds: number[] = [];

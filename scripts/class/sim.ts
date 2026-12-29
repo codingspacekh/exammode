@@ -16,7 +16,9 @@ import type { Session } from '@application/student/session';
 import { connect } from '@infrastructure/network/teacher-laptop';
 import { studentExam, studentSession } from '../../src/main/compose/student';
 import { BeaconSender } from '@infrastructure/network/beacon';
-import { Classroom, type ClassroomOptions, type StudentView } from '@application/teacher/classroom';
+import type { Classroom } from '@application/teacher/classroom';
+import type { StudentView } from '@contracts/ipc/teacher';
+import { createRoom, type RoomSetup } from '../../src/main/compose/teacher';
 import { ClassroomServer, type ServerOptions } from '@infrastructure/network/server';
 import { Store, type EventRow } from '@infrastructure/persistence/store';
 
@@ -59,7 +61,7 @@ export interface SimOptions {
   beacon?: { port: number; targets: string[] };
   /** the teacher's side, set up otherwise (a test's own limits) */
   server?: Partial<ServerOptions>;
-  room?: Partial<ClassroomOptions>;
+  room?: Partial<RoomSetup>;
 }
 
 export class SimClassroom {
@@ -81,7 +83,7 @@ export class SimClassroom {
     const cls = await store.addClass('Year 10 A', names.map((name, i) => ({ name, email: `${name.toLowerCase().replaceAll(' ', '.')}@school.edu`, number: i + 1 })));
     const exam = await store.addExam({ title: options.title ?? 'Year 10 ICT — Term 1 practical exam', teacher: 'Ms Srey Leak', classId: cls.id, minutes: options.minutes ?? 90 }, clock.now());
     const code = options.code ?? '4817';
-    const room = await Classroom.create(store, exam.id, { handIns, now: clock.now, code, ...options.room });
+    const room = await createRoom(store, exam.id, { handIns, now: clock.now, code, ...options.room });
     const server = new ClassroomServer({ handIns, port: options.port ?? 0, tickMs: clock.ms(1000), ...options.server });
     server.add(room);
     await server.listen();

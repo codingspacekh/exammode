@@ -4,12 +4,9 @@
  * (server.ts) hands it what arrives. Everything that changes is written to the store as it happens (N-05) and told
  * to whoever listens (the live view, N-03).
  */
-import { randomBytes, randomInt } from 'node:crypto';
-import { mkdir, stat } from 'node:fs/promises';
-import { join } from 'node:path';
-import { folderName, isSafeName, studentFolders } from '@domain/files/names';
+import { folderName, studentFolders } from '@domain/files/names';
 import { receiptCode } from '@domain/files/receipt';
-import { PROTOCOL_VERSION, type FileMeta, type FromStudent, type FromTeacher, type RefusedReason, type Stopped, type Upload } from '@contracts/network/messages';
+import { PROTOCOL_VERSION, type FileMeta, type FromStudent, type RefusedReason, type Stopped, type Upload } from '@contracts/network/messages';
 import {
   NO_CONTACT_MS, addTime, onBeat, onChecks, onEvent, onHandIn, onJoin, onKeepOut, onLeave, onLetBackIn, onReady, onResume, onStart, onStopped, onTick,
   type Attempt, type HandInHow, type Result,
@@ -17,70 +14,31 @@ import {
 import { endsAt } from '@domain/session/time';
 import type { RunView, StudentView } from '@contracts/ipc/teacher';
 import type { CheckName } from '@domain/lockdown/checks';
-import { place, setAside, type Received } from '@infrastructure/fs/hand-ins';
-import type { ExamRow, RunRow, Store, StudentRow } from '@infrastructure/persistence/store';
-
-/** A student's connection, as the classroom sees it. */
-export interface Link {
-  send(msg: FromTeacher): void;
-  close(): void;
-  /** the computer's address, for counting wrong codes */
-  readonly from?: string;
-}
+import type { Link, Receipt, Room, UploadResult } from '../ports/classroom';
+import type { HandIns, Received } from '../ports/teacher-files';
+import type { KeptExam, KeptRun, KeptStudent, RunStore } from '../ports/teacher-store';
+import { randomCode } from '../random';
+import { Seats, type Seat } from './seats';
+import { StudentFiles } from './student-files';
+import { WrongCodes } from './wrong-codes';
 
 type Join = Extract<FromStudent, { type: 'join' }>;
 type Resume = Extract<FromStudent, { type: 'resume' }>;
-type Receipt = Extract<FromTeacher, { type: 'receipt' }>;
-
-export type { RunView, StudentView };
-
-export type UploadResult = { ok: true; receipt?: Receipt } | { ok: false; why: 'unknown' | 'refused' | 'mismatch' | 'tooMuch' };
 
 export interface ClassroomOptions {
-  /** the Hand-ins folder */
-  handIns: string;
+  handIns: HandIns;
   /** the teacher's clock */
   now?: () => number;
-  /** where an exam's files to give are kept */
-  given?: (examId: string) => string;
+  /** where a file to give is kept */
+  given?: (examId: string, name: string) => string;
   maxBytesPerStudent?: number;
 }
 
-interface Seat {
-  attempt: Attempt;
-  /** the attempt's row, once it has one */
-  id?: number;
-  token?: string;
-  receipt?: string;
-  link?: Link;
-  /** a refused join, still connected, waiting for the teacher */
-  waiting?: Link;
-  /** how many files the teacher's laptop has from this student */
-  files?: number;
-  /** told that the time is up, or that the exam was ended */
-  toldEnd?: boolean;
-  /** a beat has come over `link`: the ExamMode at the other end is alive */
-  beating?: boolean;
-  /** when the teacher was last told this student's files couldn't be kept */
-  failedAt?: number;
-}
-
-/** Wrong codes from one computer before it has to wait (F-03): the code has only four digits. */
-/** What the teacher's laptop keeps from one student, at most: nobody fills its disk. */
-export const MAX_BYTES_PER_STUDENT = 2 * 1024 * 1024 * 1024;
-export const WRONG_CODES = 5;
-export const WRONG_CODE_WAIT_MS = 60_000;
 /** A hand-in is *time up* when the student was told their time is up, or — with no contact, by their own count —
  *  when it comes this close to the end or after it: the student's clock is only nearly the teacher's. */
 const TIME_UP_SLACK_MS = 2000;
 /** Hand-ins and the run's own changes are on the disk for good within this long. */
 const FLUSH_MS = 50;
-/** In a student's folder: backups of files that weren't in the hand-in. */
-export const EARLIER = 'Earlier backups';
-
-const newToken = (): string => randomBytes(24).toString('base64url');
-export const newCode = (): string => String(randomInt(10_000)).padStart(4, '0');
-
 /** `Year 10 ICT 2026-11-12 0855`: the run's folder in Hand-ins. */
 function runFolder(title: string, at: number): string {
   const d = new Date(at);
@@ -92,16 +50,15 @@ function runFolder(title: string, at: number): string {
 const kept = (a: Attempt): string => JSON.stringify({ ...a, lastBeatAt: undefined, front: undefined });
 const shown = (a: Attempt): string => JSON.stringify({ ...a, lastBeatAt: undefined });
 
-export class Classroom {
-  private readonly seats = new Map<string, Seat>();
-  private readonly tokens = new Map<string, string>();
-  private readonly links = new Map<Link, string>();
-  private readonly wrongCodes = new Map<string, { count: number; until: number }>();
+export class Classroom implements Room {
+  private readonly seats = new Seats();
+  private readonly codes: WrongCodes;
+  private readonly files: StudentFiles;
   /** how many times files were taken: what is kept has changed when this has */
   uploads = 0;
   private readonly listeners = new Set<(studentId?: string) => void>();
   private readonly folders: Map<string, string>;
-  private readonly roster: Map<string, StudentRow>;
+  private readonly roster: Map<string, KeptStudent>;
   private readonly now: () => number;
   /** the files every student is given (F-33) */
   private given: FileMeta[] = [];
@@ -109,30 +66,32 @@ export class Classroom {
   private flushing?: Promise<void>;
 
   private constructor(
-    private readonly store: Store,
-    private run: RunRow,
-    private readonly exam: ExamRow,
+    private readonly store: RunStore,
+    private run: KeptRun,
+    readonly exam: KeptExam,
     private readonly className: string,
-    students: StudentRow[],
+    students: KeptStudent[],
     private readonly options: ClassroomOptions,
   ) {
     this.now = options.now ?? Date.now;
     this.roster = new Map(students.map((s) => [s.id, s]));
     this.folders = studentFolders(students);
+    this.codes = new WrongCodes(this.now);
+    this.files = new StudentFiles(store, options.handIns, options.maxBytesPerStudent);
   }
 
   /** Opens a new run of an exam: a code for the board, a folder in Hand-ins. */
-  static async create(store: Store, examId: string, options: ClassroomOptions & { code?: string }): Promise<Classroom> {
+  static async create(store: RunStore, examId: string, options: ClassroomOptions & { code?: string }): Promise<Classroom> {
     const at = (options.now ?? Date.now)();
     const exam = await store.exam(examId);
     if (!exam) throw new Error(`No exam ${examId}`);
-    const run = await store.openRun(examId, { code: options.code ?? newCode(), folder: runFolder(exam.title, at), at });
+    const run = await store.openRun(examId, { code: options.code ?? randomCode(), folder: runFolder(exam.title, at), at });
     await store.log(run.id, [{ at, kind: 'runOpened', details: {} }]);
     return Classroom.open(store, run.id, options);
   }
 
   /** Opens a run from the store: a new one, or one that was open when the teacher's laptop restarted (N-05). */
-  static async open(store: Store, runId: string, options: ClassroomOptions): Promise<Classroom> {
+  static async open(store: RunStore, runId: string, options: ClassroomOptions): Promise<Classroom> {
     const found = await store.run(runId);
     if (!found) throw new Error(`No run ${runId}`);
     const students = await store.students(found.exam.classId);
@@ -140,12 +99,11 @@ export class Classroom {
     const saved = await store.attempts(runId);
     for (const s of students) {
       const was = saved.get(s.id);
-      room.seats.set(s.id, was ? { attempt: was.attempt, id: was.id, token: was.token, receipt: was.receipt } : { attempt: { state: 'notJoined', extraMinutes: 0, warnings: 0 } });
-      if (was?.token) room.tokens.set(was.token, s.id);
+      room.seats.set(s.id, was && { attempt: was.attempt, id: was.id, token: was.token, receipt: was.receipt });
     }
-    for (const [studentId, files] of await store.fileCounts(runId)) room.seats.get(studentId)!.files = files;
+    for (const [studentId, files] of await store.fileCounts(runId)) room.seats.of(studentId).files = files;
     room.given = (await store.examFiles(found.exam.id)).map(({ name, bytes, sha256 }) => ({ name, bytes, sha256 }));
-    await mkdir(room.folder, { recursive: true });
+    await options.handIns.make(room.folder);
     return room;
   }
 
@@ -155,12 +113,12 @@ export class Classroom {
 
   /** The run's folder in Hand-ins. */
   get folder(): string {
-    return join(this.options.handIns, this.run.folder);
+    return this.options.handIns.folder(this.run.folder);
   }
 
   /** A student's folder in the run's hand-ins. */
   folderOf(studentId: string): string {
-    return join(this.folder, this.folders.get(studentId) ?? studentId);
+    return this.options.handIns.folder(this.run.folder, this.folders.get(studentId) ?? studentId);
   }
 
   /** What the beacon says about this run (F-01); nothing once it has ended. */
@@ -185,7 +143,7 @@ export class Classroom {
         startedAt: run.startedAt ?? undefined, endsAt: this.endsAt(), endedAt: run.endedAt ?? undefined,
       },
       students: [...this.roster.values()].map((s) => {
-        const seat = this.seat(s.id);
+        const seat = this.seats.of(s.id);
         const a = seat.attempt;
         return {
           id: s.id, name: s.name, state: a.state, pc: a.pc, front: a.front, connected: seat.link !== undefined, warnings: a.warnings,
@@ -214,7 +172,7 @@ export class Classroom {
         link.close();
       };
       if (this.run.endedAt !== null) return refuse('ended');
-      const code = this.codeRight(msg.code, link.from);
+      const code = this.codes.check(msg.code, this.run.code, link.from);
       if (code !== 'right') {
         // (a computer that is made to wait isn't written down again for every try: the log can't be filled)
         if (code === 'wrong') {
@@ -223,7 +181,7 @@ export class Classroom {
         }
         return refuse('codeWrong');
       }
-      const seat = this.seats.get(msg.studentId);
+      const seat = this.seats.find(msg.studentId);
       if (!seat) return refuse('notInClass');
       // this student's ExamMode is connected and its beats are coming: another one saying it is theirs, even
       // with the same computer's name, isn't a restart — it would put a classmate out with one message. (One
@@ -237,7 +195,7 @@ export class Classroom {
       }
 
       const result = onJoin(seat.attempt, { pc: msg.pc, instanceId: msg.instanceId, bootId: msg.bootId }, this.now());
-      if (result.events.some((e) => e.kind === 'joined' || e.kind === 'cameBack')) this.giveToken(msg.studentId);
+      if (result.events.some((e) => e.kind === 'joined' || e.kind === 'cameBack')) this.seats.giveToken(msg.studentId);
       await this.apply(msg.studentId, result);
       if (result.reply?.type === 'joined') return this.welcome(msg.studentId, link);
       const reason = result.reply?.type === 'refused' ? result.reply.reason : 'notJoined';
@@ -252,8 +210,8 @@ export class Classroom {
   /** `resume`: the same ExamMode, back after a gap, with its own record of it (F-19). */
   resume(msg: Resume, link: Link): Promise<void> {
     return this.inTurn(async () => {
-      const studentId = this.tokens.get(msg.token);
-      const result = studentId ? onResume(this.seat(studentId).attempt, msg, this.now()) : undefined;
+      const studentId = this.seats.byToken(msg.token);
+      const result = studentId ? onResume(this.seats.of(studentId).attempt, msg, this.now()) : undefined;
       if (studentId && result) await this.apply(studentId, result);
       if (studentId && result?.reply?.type === 'joined') return this.welcome(studentId, link);
       link.send({ v: PROTOCOL_VERSION, type: 'refused', reason: result?.reply?.type === 'refused' ? result.reply.reason : 'notJoined' });
@@ -266,9 +224,9 @@ export class Classroom {
     if (msg.type === 'join') return this.join(msg, link);
     if (msg.type === 'resume') return this.resume(msg, link);
     return this.inTurn(async () => {
-      const studentId = this.links.get(link);
+      const studentId = this.seats.byLink(link);
       if (!studentId) return;
-      const seat = this.seat(studentId);
+      const seat = this.seats.of(studentId);
       const at = this.now();
       switch (msg.type) {
         case 'checks': return this.apply(studentId, onChecks(seat.attempt, msg.results, at));
@@ -288,21 +246,16 @@ export class Classroom {
 
   /** The connection closed. Nothing is decided by that: the beats decide (§2.8). */
   dropped(link: Link): void {
-    const studentId = this.links.get(link);
-    if (studentId) {
-      this.links.delete(link);
-      this.seat(studentId).link = undefined;
-      this.changed(studentId);
-    }
-    for (const seat of this.seats.values()) if (seat.waiting === link) seat.waiting = undefined;
+    const studentId = this.seats.dropped(link);
+    if (studentId) this.changed(studentId);
   }
 
   /** The Guard saw ExamMode's process end without unlocking (F-20). False: no attempt has this token. */
   stopped(msg: Stopped): Promise<boolean> {
     return this.inTurn(async () => {
-      const studentId = this.tokens.get(msg.token);
+      const studentId = this.seats.byToken(msg.token);
       if (!studentId) return false;
-      await this.apply(studentId, onStopped(this.seat(studentId).attempt, msg, this.now()));
+      await this.apply(studentId, onStopped(this.seats.of(studentId).attempt, msg, this.now()));
       return true;
     });
   }
@@ -311,23 +264,22 @@ export class Classroom {
 
   /** Where a file to give is, for a student of this run who is in it (or about to be); nothing otherwise. */
   givenFile(token: string, name: string): string | undefined {
-    const studentId = this.tokens.get(token);
-    const folder = this.options.given?.(this.exam.id);
-    if (!studentId || !folder || !this.given.some((f) => f.name === name)) return undefined;
-    const { state } = this.seat(studentId).attempt;
-    return ['checking', 'ready', 'inExam', 'noContact'].includes(state) ? join(folder, name) : undefined;
+    const studentId = this.seats.byToken(token);
+    if (!studentId || !this.given.some((f) => f.name === name)) return undefined;
+    const { state } = this.seats.of(studentId).attempt;
+    return ['checking', 'ready', 'inExam', 'noContact'].includes(state) ? this.options.given?.(this.exam.id, name) : undefined;
   }
 
   /** Is this the token of one of this run's attempts? */
   knows(token: string): boolean {
-    return this.tokens.has(token);
+    return this.seats.byToken(token) !== undefined;
   }
 
   /** Before any file is taken: is this an attempt that may send files now? */
   mayUpload(meta: Upload): 'ok' | 'unknown' | 'refused' {
-    const studentId = this.tokens.get(meta.token);
+    const studentId = this.seats.byToken(meta.token);
     if (!studentId) return 'unknown';
-    const { state } = this.seat(studentId).attempt;
+    const { state } = this.seats.of(studentId).attempt;
     if (state === 'inExam' || state === 'noContact') return 'ok';
     // the receipt was lost on the way: the hand-in may be sent again
     return state === 'handedIn' && meta.kind === 'handIn' ? 'ok' : 'refused';
@@ -337,11 +289,11 @@ export class Classroom {
    *  (at time up a whole lab hands in at once). It doesn't bring back one that is already out of contact: its
    *  own return does, with its record of the gap. */
   heard(token: string): Promise<void> {
-    return this.inTurn(async () => this.contact(this.tokens.get(token)));
+    return this.inTurn(async () => this.contact(this.seats.byToken(token)));
   }
 
   private contact(studentId?: string): void {
-    const seat = studentId ? this.seats.get(studentId) : undefined;
+    const seat = this.seats.find(studentId);
     if (seat?.attempt.state === 'inExam') seat.attempt = { ...seat.attempt, lastBeatAt: this.now() };
   }
 
@@ -358,52 +310,25 @@ export class Classroom {
     return this.inTurn(async () => {
       const may = this.mayUpload(meta);
       if (may !== 'ok') return { ok: false, why: may };
-      const studentId = this.tokens.get(meta.token)!;
-      const seat = this.seat(studentId);
+      const studentId = this.seats.byToken(meta.token)!;
+      const seat = this.seats.of(studentId);
       this.contact(studentId);
-      const arrived = new Map(received.map((f) => [f.name, f]));
-      // a hand-in lists every file; the ones this laptop has from a backup, just as they are listed, needn't come
-      // again (a folder of thousands of files goes up in parts)
-      const have = new Map<string, { sha256: string; bytes: number }>();
-      if (seat.id !== undefined && meta.kind === 'handIn') {
-        const folder = this.folderOf(studentId);
-        // (as the record says, and still there on the disk)
-        for (const f of await this.store.files(seat.id)) {
-          if (arrived.has(f.name) || !isSafeName(f.name)) continue;
-          const onDisk = await stat(join(folder, ...f.name.split('/'))).then((s) => s.size, () => -1);
-          if (onDisk === f.bytes) have.set(f.name, f);
-        }
-      }
-      const here = (f: FileMeta): boolean => {
-        const got = arrived.get(f.name) ?? have.get(f.name);
-        return got?.sha256 === f.sha256 && got.bytes === f.bytes;
-      };
-      const asAnnounced = meta.files.every((f) => isSafeName(f.name) && here(f));
-      if (!asAnnounced || new Set(meta.files.map((f) => f.name)).size !== meta.files.length) return { ok: false, why: 'mismatch' };
-      if (await this.kept(seat) + received.reduce((sum, f) => sum + f.bytes, 0) > (this.options.maxBytesPerStudent ?? MAX_BYTES_PER_STUDENT)) return { ok: false, why: 'tooMuch' };
+      const folder = this.folderOf(studentId);
+      const checked = await this.files.check(meta, received, seat.id, folder);
+      if (checked !== 'ok') return { ok: false, why: checked };
 
       const receipt = meta.kind === 'handIn' ? await receiptCode(this.run.id, studentId, meta.files) : undefined;
-      if (seat.attempt.state === 'handedIn') {
-        return receipt === seat.receipt ? { ok: true, receipt: this.receipt(seat.receipt!, meta) } : { ok: false, why: 'refused' };
-      }
+      // the receipt was lost on the way: the same hand-in gets the same one, another one is refused
+      if (seat.attempt.state === 'handedIn') return receipt === seat.receipt ? { ok: true, receipt: this.receipt(seat.receipt!, meta) } : { ok: false, why: 'refused' };
 
       const at = this.now();
-      const folder = this.folderOf(studentId);
-      const id = seat.id ?? (await this.save(studentId));
-      for (const f of meta.files) if (arrived.has(f.name)) await place(arrived.get(f.name)!, folder, f.name, meta.kind === 'handIn');
+      const how = receipt === undefined ? undefined : this.handInHow(seat.attempt, at, seat.toldEnd);
+      seat.files = await this.files.keep(meta.files, received, seat.id ?? (await this.save(studentId)), folder, how ?? 'backup', at);
       this.uploads++;
-      if (!receipt) {
-        await this.store.saveFiles(id, meta.files, 'backup', at);
-        seat.files = (await this.store.files(id)).length;
+      if (receipt === undefined || how === undefined) {
         this.changed(studentId);
         return { ok: true };
       }
-      // backups of files that aren't in the hand-in (deleted since, or put back as they were given) are kept apart
-      const handedIn = new Set(meta.files.map((f) => f.name));
-      for (const old of await this.store.files(id)) if (!handedIn.has(old.name)) await setAside(folder, old.name, EARLIER);
-      const how = this.handInHow(seat.attempt, at, seat.toldEnd);
-      await this.store.saveFiles(id, meta.files, how, at);
-      seat.files = meta.files.length;
       seat.receipt = receipt;
       await this.apply(studentId, onHandIn(seat.attempt, how, at));
       return { ok: true, receipt: this.receipt(receipt, meta) };
@@ -418,7 +343,7 @@ export class Classroom {
       if (this.run.startedAt !== null || this.run.endedAt !== null) return;
       const at = this.now();
       await this.changeRun({ startedAt: at }, 'runStarted');
-      for (const [studentId, seat] of this.seats) {
+      for (const [studentId, seat] of this.seats.all()) {
         await this.apply(studentId, onStart(seat.attempt, at));
         if (seat.attempt.state === 'inExam') this.tell(seat, 'start');
       }
@@ -430,8 +355,8 @@ export class Classroom {
     return this.inTurn(async () => {
       const at = this.now();
       if (studentId === undefined) await this.changeRun({ extraMinutes: this.run.extraMinutes + minutes }, 'timeAdded', { minutes });
-      else await this.apply(studentId, addTime(this.seat(studentId).attempt, minutes, at));
-      for (const [id, seat] of this.seats) {
+      else await this.apply(studentId, addTime(this.seats.of(studentId).attempt, minutes, at));
+      for (const [id, seat] of this.seats.all()) {
         if (studentId !== undefined && id !== studentId) continue;
         const end = this.endsAt(seat.attempt);
         if (end === undefined || seat.attempt.state !== 'inExam') continue;
@@ -446,7 +371,7 @@ export class Classroom {
     return this.inTurn(async () => {
       if (this.run.endedAt !== null) return;
       await this.changeRun({ endedAt: this.now() }, 'runEnded');
-      for (const seat of this.seats.values()) {
+      for (const [, seat] of this.seats.all()) {
         if (seat.attempt.state === 'inExam') this.tellEnd(seat);
         seat.waiting?.send({ v: PROTOCOL_VERSION, type: 'refused', reason: 'ended' });
         seat.waiting?.close();
@@ -458,9 +383,9 @@ export class Classroom {
   /** Let back in (F-40): the join that waits is accepted; with none waiting, the student's next one will be. */
   letBackIn(studentId: string, reason: string): Promise<void> {
     return this.inTurn(async () => {
-      const seat = this.seat(studentId);
+      const seat = this.seats.of(studentId);
       const result = onLetBackIn(seat.attempt, { reason }, this.now());
-      if (result.reply?.type === 'joined') this.giveToken(studentId);
+      if (result.reply?.type === 'joined') this.seats.giveToken(studentId);
       await this.apply(studentId, result);
       const waiting = seat.waiting;
       seat.waiting = undefined;
@@ -471,7 +396,7 @@ export class Classroom {
   /** Keep out (F-40): the join that waits is refused. */
   keepOut(studentId: string, reason: string): Promise<void> {
     return this.inTurn(async () => {
-      const seat = this.seat(studentId);
+      const seat = this.seats.of(studentId);
       await this.apply(studentId, onKeepOut(seat.attempt, { reason }, this.now()));
       seat.waiting?.send({ v: PROTOCOL_VERSION, type: 'refused', reason: 'keptOut' });
       seat.waiting?.close();
@@ -483,7 +408,7 @@ export class Classroom {
   tick(): Promise<void> {
     return this.inTurn(async () => {
       const at = this.now();
-      for (const [studentId, seat] of this.seats) {
+      for (const [studentId, seat] of this.seats.all()) {
         await this.apply(studentId, onTick(seat.attempt, at));
         const end = this.endsAt(seat.attempt);
         if (seat.attempt.state === 'inExam' && !seat.toldEnd && end !== undefined && at >= end) this.tellEnd(seat);
@@ -519,12 +444,6 @@ export class Classroom {
     return this.flushing;
   }
 
-  private seat(studentId: string): Seat {
-    const seat = this.seats.get(studentId);
-    if (!seat) throw new Error(`No student ${studentId} in this run's class`);
-    return seat;
-  }
-
   private endsAt(attempt?: Attempt): number | undefined {
     return endsAt({ startedAt: this.run.startedAt ?? undefined, minutes: this.exam.minutes, extraMinutes: this.run.extraMinutes }, attempt);
   }
@@ -535,20 +454,15 @@ export class Classroom {
     return toldEnd || end !== undefined && at >= end - TIME_UP_SLACK_MS ? 'timeUp' : 'handIn';
   }
 
-  /** How many bytes this laptop keeps from a student. */
-  private async kept(seat: Seat): Promise<number> {
-    return seat.id === undefined ? 0 : (await this.store.files(seat.id)).reduce((sum, f) => sum + f.bytes, 0);
-  }
-
   /** The laptop couldn't keep a student's files (a full disk, a file open in another program): the teacher is
    *  told — the student's ExamMode keeps trying. */
   uploadFailed(token: string, error: unknown): Promise<void> {
     return this.inTurn(async () => {
-      const studentId = this.tokens.get(token);
+      const studentId = this.seats.byToken(token);
       if (!studentId) return;
-      const why = (error as NodeJS.ErrnoException | undefined)?.code ?? String(error).slice(0, 200);
+      const why = (error as { code?: string } | undefined)?.code ?? String(error).slice(0, 200);
       // (said once a minute for a student at most: every try would fill the log)
-      const seat = this.seat(studentId);
+      const seat = this.seats.of(studentId);
       if (seat.failedAt !== undefined && this.now() - seat.failedAt < 60_000) return;
       seat.failedAt = this.now();
       await this.store.log(this.run.id, [{ studentId, pc: seat.attempt.pc, at: this.now(), kind: 'uploadFailed', details: { why } }]);
@@ -560,40 +474,10 @@ export class Classroom {
     return { v: PROTOCOL_VERSION, type: 'receipt', code, files: meta.files };
   }
 
-  /** Five wrong codes from one computer, and it waits a minute: the code can't be found by trying them all.
-   *  `waiting`: not even looked at. (IPv6: by the network, as a computer has many addresses of its own there.) */
-  private codeRight(code: string, from = ''): 'right' | 'wrong' | 'waiting' {
-    const at = this.now();
-    const source = from.includes(':') && !from.startsWith('::ffff:') ? from.split(':').slice(0, 4).join(':') : from;
-    const wrong = this.wrongCodes.get(source) ?? { count: 0, until: 0 };
-    if (at < wrong.until) return 'waiting';
-    if (code === this.run.code) {
-      this.wrongCodes.delete(source);
-      return 'right';
-    }
-    const count = wrong.count + 1;
-    this.wrongCodes.set(source, count >= WRONG_CODES ? { count: 0, until: at + WRONG_CODE_WAIT_MS } : { count, until: 0 });
-    return 'wrong';
-  }
-
-  private giveToken(studentId: string): void {
-    const seat = this.seat(studentId);
-    if (seat.token) this.tokens.delete(seat.token);
-    seat.token = newToken();
-    seat.toldEnd = false;
-    this.tokens.set(seat.token, studentId);
-  }
-
   /** This connection is the student's now; an older one is closed. Then: you are in. */
   private welcome(studentId: string, link: Link): void {
-    const seat = this.seat(studentId);
-    if (seat.link && seat.link !== link) {
-      this.links.delete(seat.link);
-      seat.link.close();
-    }
-    seat.link = link;
-    seat.beating = false;
-    this.links.set(link, studentId);
+    const seat = this.seats.of(studentId);
+    this.seats.connect(studentId, link);
     const state = seat.attempt.state as 'checking' | 'ready' | 'inExam';
     const { title, teacher, minutes, websites, apps } = this.exam;
     link.send({
@@ -614,33 +498,26 @@ export class Classroom {
   }
 
   private async save(studentId: string): Promise<number> {
-    const seat = this.seat(studentId);
+    const seat = this.seats.of(studentId);
     seat.id = await this.store.saveAttempt(this.run.id, studentId, seat.attempt, { token: seat.token, receipt: seat.receipt });
     return seat.id;
   }
 
   /** Takes what the rules decided: the attempt, to the store if it changed; the events, to the log. */
   private async apply(studentId: string, result: Result): Promise<void> {
-    const seat = this.seat(studentId);
+    const seat = this.seats.of(studentId);
     const before = seat.attempt;
     seat.attempt = result.attempt;
     const out = result.attempt.state === 'notJoined' || result.attempt.state === 'left';
-    if (result.attempt.state === 'notJoined' && seat.token) {
-      this.tokens.delete(seat.token);
-      seat.token = undefined;
-    }
-    if (out && before.state !== result.attempt.state && seat.link) {
-      this.links.delete(seat.link);
-      seat.link.close();
-      seat.link = undefined;
-    }
+    if (result.attempt.state === 'notJoined') this.seats.takeToken(seat);
+    if (out && before.state !== result.attempt.state) this.seats.hangUp(seat);
     if (kept(before) !== kept(result.attempt) || seat.id === undefined && result.events.length > 0) await this.save(studentId);
     const pc = result.attempt.pc ?? before.pc;
     await this.store.log(this.run.id, result.events.map((e) => ({ studentId, pc: typeof e.details.pc === 'string' ? e.details.pc : pc, at: e.at, kind: e.kind, details: e.details })));
     if (shown(before) !== shown(result.attempt) || result.events.length > 0) this.changed(studentId);
   }
 
-  private async changeRun(change: Partial<Pick<RunRow, 'startedAt' | 'extraMinutes' | 'endedAt'>>, kind: string, details: Record<string, unknown> = {}): Promise<void> {
+  private async changeRun(change: Partial<Pick<KeptRun, 'startedAt' | 'extraMinutes' | 'endedAt'>>, kind: string, details: Record<string, unknown> = {}): Promise<void> {
     this.run = { ...this.run, ...change };
     void this.flushed();
     await this.store.updateRun(this.run.id, change);

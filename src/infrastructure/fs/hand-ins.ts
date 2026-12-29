@@ -5,13 +5,13 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { mkdir, open, rename, rm } from 'node:fs/promises';
+import { mkdir, open, rename, rm, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import type { HandIns, Received } from '@application/ports/teacher-files';
 
-/** A file as it arrived: where it was put, and what it really is. */
-export interface Received { name: string; bytes: number; sha256: string; path: string }
+export type { Received };
 
 /** Where files wait until they are checked. Inside Hand-ins, so moving them into place never copies. */
 export const incomingFolder = (handIns: string): string => join(handIns, '.incoming');
@@ -63,3 +63,11 @@ export async function setAside(folder: string, name: string, aside: string): Pro
 }
 
 export const discard = (folder: string): Promise<void> => rm(folder, { recursive: true, force: true });
+
+/** The Hand-ins folder (application/ports/teacher-files). */
+export const handInsAt = (root: string): HandIns => ({
+  folder: (...names) => join(root, ...names),
+  make: async (folder) => void await mkdir(folder, { recursive: true }),
+  bytesOf: (folder, name) => stat(join(folder, ...name.split('/'))).then((s) => s.size, () => undefined),
+  place, setAside,
+});

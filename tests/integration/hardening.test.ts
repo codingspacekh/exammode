@@ -7,7 +7,7 @@ import { SimClassroom, type SimOptions } from '../../scripts/class/sim';
 import { batches } from '@domain/files/batches';
 import { uploadOf } from '@contracts/network/messages';
 import { hashFile } from '@infrastructure/fs/files';
-import { WRONG_CODES } from '@application/teacher/classroom';
+import { WRONG_CODES } from '@application/teacher/wrong-codes';
 import { later } from './helpers';
 
 /**
