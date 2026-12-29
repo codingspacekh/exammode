@@ -5,7 +5,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import { and, asc, desc, eq, gt, isNull } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/sqlite-proxy';
 import type { Installed } from '@domain/profiles/inventory';
 import type { FileMeta } from '@contracts/network/messages';
@@ -16,6 +16,7 @@ import * as schema from './schema';
 
 /** How many computers' installed apps are kept. */
 export const MAX_COMPUTERS = 200;
+const ROWS_AT_ONCE = 500;
 
 export type StudentRow = typeof schema.students.$inferSelect;
 export type ExamRow = typeof schema.exams.$inferSelect;
@@ -201,7 +202,11 @@ export class Store implements TeacherStore {
       .from(schema.handinFiles).innerJoin(schema.attempts, eq(schema.attempts.id, schema.handinFiles.attemptId))
       .where(eq(schema.attempts.runId, runId)).orderBy(asc(schema.handinFiles.name));
     const files = new Map<string, FileRow[]>();
-    for (const r of rows) files.set(r.studentId, [...(files.get(r.studentId) ?? []), r.file]);
+    for (const r of rows) {
+      const theirs = files.get(r.studentId);
+      if (theirs) theirs.push(r.file);
+      else files.set(r.studentId, [r.file]);
+    }
     return files;
   }
 
@@ -311,10 +316,11 @@ export class Store implements TeacherStore {
 
   /** The latest copy of each file: a newer one takes the older one's place. */
   async saveFiles(attemptId: number, files: FileMeta[], kind: FileKind, at: number): Promise<void> {
-    for (const f of files) {
-      const values = { bytes: f.bytes, sha256: f.sha256, kind, at };
-      await this.db.insert(schema.handinFiles).values({ attemptId, name: f.name, ...values })
-        .onConflictDoUpdate({ target: [schema.handinFiles.attemptId, schema.handinFiles.name], set: values });
+    const newer = { bytes: sql`excluded.bytes`, sha256: sql`excluded.sha256`, kind: sql`excluded.kind`, at: sql`excluded.at` };
+    // (many rows in one statement: a folder of thousands of files is a few of them)
+    for (let from = 0; from < files.length; from += ROWS_AT_ONCE) {
+      await this.db.insert(schema.handinFiles).values(files.slice(from, from + ROWS_AT_ONCE).map((f) => ({ attemptId, name: f.name, bytes: f.bytes, sha256: f.sha256, kind, at })))
+        .onConflictDoUpdate({ target: [schema.handinFiles.attemptId, schema.handinFiles.name], set: newer });
     }
   }
 

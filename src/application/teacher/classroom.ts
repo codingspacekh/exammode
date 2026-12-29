@@ -320,8 +320,8 @@ export class Classroom implements Room {
       const seat = this.seats.of(studentId);
       this.contact(studentId);
       const folder = this.folderOf(studentId);
-      const checked = await this.files.check(meta, received, seat.id, folder);
-      if (checked !== 'ok') return { ok: false, why: checked };
+      const kept = await this.files.check(meta, received, seat.id, folder);
+      if (typeof kept === 'string') return { ok: false, why: kept };
 
       const receipt = meta.kind === 'handIn' ? await receiptCode(this.run.id, studentId, meta.files) : undefined;
       // the receipt was lost on the way: the same hand-in gets the same one, another one is refused
@@ -329,7 +329,7 @@ export class Classroom implements Room {
 
       const at = this.now();
       const how = receipt === undefined ? undefined : this.handInHow(seat.attempt, at, seat.toldEnd);
-      seat.files = await this.files.keep(meta.files, received, seat.id ?? (await this.save(studentId)), folder, how ?? 'backup', at);
+      seat.files = await this.files.keep(meta.files, kept, received, seat.id ?? (await this.save(studentId)), folder, how ?? 'backup', at);
       this.uploads++;
       if (receipt === undefined || how === undefined) {
         this.changed(studentId);

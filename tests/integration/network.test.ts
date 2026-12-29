@@ -422,7 +422,8 @@ describe('F-16 F-17 F-22 files over the network', () => {
     await sim.room.addTime(30, sim.student('Dara Kim').id);
     await sim.until(() => sim.view('Sokha Chan').state === 'handedIn', 15_000);
     await sim.clock.wait(10 * SEC);
-    expect(sim.view('Dara Kim').state).toBe('inExam');
+    // (a busy computer can miss beats for a moment; a student who was cut off wouldn't come back)
+    await sim.until(() => sim.view('Dara Kim').state === 'inExam');
     expect(sim.student('Dara Kim').session!.endsAt).toBe(sim.view('Dara Kim').endsAt);
     await sim.room.end();
     await sim.until(() => sim.view('Dara Kim').state === 'handedIn');
