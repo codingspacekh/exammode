@@ -46,7 +46,15 @@ async function lockdownFor(env: NodeJS.ProcessEnv): Promise<LabLockdown | undefi
   const keepReachable = images((p) => prefixes.some((prefix) => p.image!.slice(p.image!.lastIndexOf('\\') + 1).toLowerCase().startsWith(prefix)));
   const guard = (dev && env.EXAMMODE_GUARD_EXE) || join(dirname(process.execPath), 'ExamModeGuard.exe');
   const computer = windowsComputer({ displays: () => screen.getAllDisplays().length, clearClipboard: () => clipboard.clear(), profiles: join(app.getPath('userData'), 'exam-profiles') });
-  const client = new GuardClient(dev && env.EXAMMODE_GUARD_PORT ? { host: '127.0.0.1', port: Number(env.EXAMMODE_GUARD_PORT) } : undefined);
+  const { ownerOfConnection } = await import('@infrastructure/windows/tcp');
+  const { runsProgram } = await import('@infrastructure/windows/program');
+  const client = new GuardClient(dev && env.EXAMMODE_GUARD_PORT ? { host: '127.0.0.1', port: Number(env.EXAMMODE_GUARD_PORT) } : undefined, process.pid, {
+    // the installed Guard, and no other program that listens there
+    isGuard: async (socket) => {
+      const pid = await ownerOfConnection(socket.remotePort ?? 0, socket.localPort ?? 0);
+      return pid !== undefined && runsProgram(pid, guard);
+    },
+  });
   return new LabLockdown(computer, client, {
     examMode: process.execPath, guard,
     allowVirtual: dev && env.EXAMMODE_ALLOW_VM === '1',

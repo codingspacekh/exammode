@@ -275,6 +275,12 @@ export class Classroom implements Room {
     return this.seats.byToken(token) !== undefined;
   }
 
+  /** The computer of the student whose token this is. */
+  pcOf(token: string): string | undefined {
+    const attempt = this.seats.find(this.seats.byToken(token))?.attempt;
+    return attempt && 'pc' in attempt ? attempt.pc : undefined;
+  }
+
   /** Before any file is taken: is this an attempt that may send files now? */
   mayUpload(meta: Upload): 'ok' | 'unknown' | 'refused' {
     const studentId = this.seats.byToken(meta.token);

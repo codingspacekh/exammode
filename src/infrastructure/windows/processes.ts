@@ -170,7 +170,8 @@ export function commonName(subject: string): string | undefined {
 }
 /** One PowerShell for every signature: one each was far too slow (M0, finding 0). */
 export function factsCommand(paths: string[]): string {
-  const list = paths.map((p) => `'${p.replaceAll("'", "''")}'`).join(',');
+  // (PowerShell takes the curly quotes, which a folder's name may have, for quotes too)
+  const list = paths.map((p) => `'${p.replace(/['‘’‚‛]/g, '$&$&')}'`).join(',');
   return `@(${list}) | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Get-AuthenticodeSignature -LiteralPath $_ } | Select-Object Path,@{n='Status';e={"$($_.Status)"}},@{n='Subject';e={$_.SignerCertificate.Subject}},@{n='Product';e={(Get-Item -LiteralPath $_.Path).VersionInfo.ProductName}}`;
 }
 
@@ -205,7 +206,11 @@ export interface Running extends ProcInfo { /** the titles of its windows on the
 export async function listProcesses(withFacts = true): Promise<Running[]> {
   const win = await load();
   const titles = new Map<number, string[]>();
-  for (const w of win.windows()) titles.set(w.pid, [...(titles.get(w.pid) ?? []), w.title]);
+  for (const w of win.windows()) {
+    const its = titles.get(w.pid);
+    if (its) its.push(w.title);
+    else titles.set(w.pid, [w.title]);
+  }
   const procs = win.snapshot().map((p) => ({ ...p, image: win.imageOf(p.pid) }));
   const images = procs.map((p) => p.image).filter((i): i is string => i !== null);
   const known = withFacts ? await fileFacts(images) : new Map(images.map((i) => [i, facts.get(i)?.facts ?? {}]));

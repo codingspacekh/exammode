@@ -705,14 +705,18 @@ describe('M4 locking the lab computer, in the student\'s flow (F-04–F-07, F-12
   });
 
   it('F-31a each lab computer says what it has installed: Add an app counts the computers', async () => {
-    const { desk, flows } = await lab();
+    const { desk, flows, sit } = await lab();
     expect(desk.state().labApps.computers).toBe(0);
     expect(await desk.openExam(FORM)).toBeUndefined();
-    // the computers find the open exam — one hears it, one has the teacher's computer name typed in — and tell
-    // the teacher's laptop
-    const dara = flows[1]!;
+    // the computers find the open exam — one hears it, one has the teacher's computer name typed in; a computer
+    // tells the teacher's laptop once a student has joined on it
+    const [sokha, dara] = flows as [StudentFlow, StudentFlow];
     Object.assign(dara, { options: { ...dara['options'], teacherPort: desk.port } });
     await dara.lookAt('127.0.0.1');
+    await eventually(() => expect(sokha.state().found).toHaveLength(1));
+    expect(desk.state().labApps.computers).toBe(0);
+    await sit(sokha, 'Sokha Chan');
+    await sit(dara, 'Dara Kim');
     await eventually(() => expect(desk.state().labApps).toEqual({
       computers: 2, profiles: { word: 2, thonny: 1 },
       others: [{ ...GIMP, computers: 2 }, { name: 'Notepad++', version: '8.6', exe: 'C:\\Program Files\\Notepad++\\notepad++.exe', computers: 1 }],

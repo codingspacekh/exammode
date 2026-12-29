@@ -8,7 +8,7 @@ import type { Stopped } from '@contracts/network/messages';
 import { Guard, type GuardOptions, type System, type Watched } from '@application/guard/guard';
 import { alive, JournalFile } from '@infrastructure/guard/journal-file';
 import { planAsked, type LockAsk } from '@domain/lockdown/plan';
-import { GuardClient, serve } from '@infrastructure/guard/channel';
+import { GuardClient, MAX_LINE, serve } from '@infrastructure/guard/channel';
 import { eventually, later, tempFolder } from './helpers';
 
 /** A computer as plain data (the journal's own model), which can be told to fail. */
@@ -288,6 +288,34 @@ describe('§2.4 ExamMode and the Guard talk', () => {
       socket.once('data', (data) => { resolve(String(data)); socket.destroy(); });
     });
     expect(JSON.parse(raw)).toEqual({ id: 0, ok: false, why: 'invalid' });
+  });
+
+  it('ExamMode says nothing to a program that isn\'t the Guard', async () => {
+    const { createServer } = await import('node:net');
+    const heard: string[] = [];
+    const impostor = createServer((socket) => socket.on('data', (data) => void heard.push(String(data))).on('error', () => undefined));
+    await new Promise<void>((r) => impostor.listen(0, '127.0.0.1', r));
+    later(() => new Promise<void>((r) => impostor.close(() => r())));
+    const at = { host: '127.0.0.1', port: (impostor.address() as { port: number }).port };
+    await expect(new GuardClient(at, 1, { isGuard: async () => false }).ask({ type: 'unlock', secret: 's3cret' })).rejects.toThrow(/isn't the Guard/);
+    // (the same if Windows can't be asked)
+    await expect(new GuardClient(at, 1, { isGuard: async () => { throw new Error('no table'); } }).ask({ type: 'unlock', secret: 's3cret' })).rejects.toThrow(/isn't the Guard/);
+    expect(heard).toEqual([]);
+  });
+
+  it('a caller can\'t fill the Guard\'s memory with a message that never ends, or stay and say nothing', async () => {
+    const made = await guard();
+    const server = await serve(made.g, { host: '127.0.0.1', port: 0 }, caller(() => true), planFor, 100);
+    later(() => new Promise<void>((r) => server.close(() => r())));
+    const { port } = server.address() as { port: number };
+    const { createConnection } = await import('node:net');
+    const closed = (say?: string) => new Promise<void>((resolve) => {
+      const socket = createConnection(port, '127.0.0.1', () => say && socket.write(say));
+      socket.on('error', () => undefined).on('close', () => resolve()).resume();
+    });
+    await closed('x'.repeat(MAX_LINE + 1));
+    await closed();
+    expect(await new GuardClient({ host: '127.0.0.1', port }, 1).ask({ type: 'status' })).toMatchObject({ ok: true });
   });
 
   it('ExamMode is told when the Guard isn\'t there', async () => {

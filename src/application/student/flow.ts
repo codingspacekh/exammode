@@ -36,7 +36,7 @@ export interface FlowPorts {
   remember?: KeptText;
   /** locks this computer for an exam; none: exams run unlocked (a Mac, a development build) */
   lockdown?: Lockdown;
-  /** what is installed on this computer, told to each teacher's laptop it finds (F-31a); none: nothing is told */
+  /** what is installed on this computer, told to each teacher whose exam is joined on it (F-31a); none: nothing is told */
   installed?: () => Promise<Installed | undefined>;
 }
 
@@ -177,6 +177,7 @@ export class StudentFlow {
     const reply = await session.join();
     if (reply === 'joined') await this.memory.remember(exam, student, code, this.exams.announcement(exam.runId));
     if (session !== this.session) return;
+    if (session.token) this.installed.tell(exam, session.token);
     if (reply !== 'joined' && reply !== 'left') return this.backToJoin(reply);
     // `left`: refused, and the teacher was told; the join waits for Let back in or Keep out (10)
     this.set({ joining: false, student, contact: true, clockOffset: session.clockOffset, exam: this.examOf(session.exam) });
@@ -370,7 +371,7 @@ export class StudentFlow {
     const found = this.exams.all();
     const gone = this.current.screen === 'join' && this.current.picked !== undefined && !found.some((f) => f.runId === this.current.picked);
     this.set(gone ? { found, picked: undefined, names: [] } : { found });
-    for (const exam of found) this.installed.tell(exam);
+    if (found.length > 0) this.installed.prepare();
   }
 
   /** The session's state, as a screen. */

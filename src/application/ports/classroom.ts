@@ -27,6 +27,8 @@ export interface Room {
   /** false: no attempt has this token */
   stopped(msg: Stopped): Promise<boolean>;
   knows(token: string): boolean;
+  /** the computer this attempt is on; nothing: no student is in with this token */
+  pcOf(token: string): string | undefined;
   givenFile(token: string, name: string): string | undefined;
   mayUpload(meta: Upload): 'ok' | 'unknown' | 'refused';
   /** an upload has begun: the student's ExamMode is there */

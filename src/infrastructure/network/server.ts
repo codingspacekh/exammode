@@ -30,8 +30,6 @@ export const JOIN_WITHIN_MS = 10_000;
 /** One file, and one request, at most; and what must stay free on the teacher's disk. */
 export const MAX_REQUEST_BYTES = 1024 * 1024 * 1024;
 const FREE_DISK_FLOOR = 500 * 1024 * 1024;
-/** How many computers one address may report installed apps for. */
-const INVENTORY_PER_ADDRESS = 60;
 
 export interface ServerOptions {
   /** the Hand-ins folder: files wait in it while they are checked */
@@ -82,7 +80,6 @@ export class ClassroomServer {
   private readonly http: Server;
   private readonly sockets = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
   private timer?: NodeJS.Timeout;
-  private readonly inventoried = new Map<string, Set<string>>();
 
   constructor(private readonly options: ServerOptions) {
     this.http = createServer((req, res) => void this.answer(req, res).catch(() => fail(res, 'failed')));
@@ -220,14 +217,14 @@ export class ClassroomServer {
       }
       case 'stopped': return this.stopped(req, res);
       case 'inventory': {
+        // only from a computer a student has joined on, by their token, and only about that computer: nobody fills
+        // the teacher's list with apps and computers that aren't there
+        const token = req.headers[TOKEN_HEADER];
+        const pc = typeof token === 'string' ? [...this.rooms.values()].map((room) => room.pcOf(token)).find((found) => found !== undefined) : undefined;
+        if (pc === undefined) return fail(res, 'unknown');
         const report = inventory.safeParse(await smallBody(req, INVENTORY_BODY));
         if (!report.success || report.data.v !== PROTOCOL_VERSION) return fail(res, 'invalid');
-        // (one address can't fill the list with computers that aren't there)
-        const from = req.socket.remoteAddress ?? '';
-        const told = this.inventoried.get(from) ?? new Set<string>();
-        if (!told.has(report.data.pc) && told.size >= INVENTORY_PER_ADDRESS) return fail(res, 'refused');
-        this.inventoried.set(from, told.add(report.data.pc));
-        const kept = await this.options.inventory?.(report.data) ?? false;
+        const kept = await this.options.inventory?.({ ...report.data, pc }) ?? false;
         return kept ? json(res, 200, { v: PROTOCOL_VERSION, ok: true }) : fail(res, 'refused');
       }
       case 'upload': return this.upload(req, res);

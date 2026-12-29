@@ -81,10 +81,10 @@ export class HttpTeacherLaptop implements TeacherLaptop {
     return { ok: false, status: res.status, error: errorOf(res.status, await res.json().catch(() => undefined)) };
   }
 
-  async installed(at: At, report: Inventory): Promise<boolean> {
+  async installed(at: At, token: string, report: Inventory): Promise<boolean> {
     try {
       const res = await this.request(urlOf(at, 'inventory'), {
-        method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(5000), body: JSON.stringify(report),
+        method: 'POST', headers: { 'content-type': 'application/json', [TOKEN_HEADER]: token }, signal: AbortSignal.timeout(5000), body: JSON.stringify(report),
       });
       return res.status < 500;
     } catch {

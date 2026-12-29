@@ -45,7 +45,7 @@ export interface TeacherLaptop {
   /** the files of a backup or a hand-in; `attach`: the listed ones that go with it. Fails with no contact */
   send(at: At, upload: Upload, folder: string, attach: FileMeta[]): Promise<Sent>;
   /** what this computer has installed (F-31a). False: tell it again later */
-  installed(at: At, report: Inventory): Promise<boolean>;
+  installed(at: At, token: string, report: Inventory): Promise<boolean>;
 }
 
 /** The exams that are announced on the classroom network (F-01). */

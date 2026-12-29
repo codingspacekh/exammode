@@ -15,7 +15,7 @@ import { mkdirSync } from 'node:fs';
 import type { Socket } from 'node:net';
 import { dirname, join } from 'node:path';
 import { planAsked } from '@domain/lockdown/plan';
-import { onlySystem } from '@infrastructure/windows/acl';
+import { systemFolder } from '@infrastructure/windows/acl';
 import { imageOf, prepareProcesses } from '@infrastructure/windows/processes';
 import { prepareSessions, startInUserSession } from '@infrastructure/windows/session';
 import { ownerOfConnection } from '@infrastructure/windows/tcp';
@@ -33,10 +33,14 @@ const journal = all('--journal')[0] ?? join(process.env.ProgramData ?? 'C:\\Prog
 const port = Number(all('--port')[0] ?? (typeof GUARD === 'object' ? GUARD.port : 0));
 const say = (text: string): void => console.log(`${new Date().toISOString()} ${text}`);
 
-mkdirSync(dirname(journal), { recursive: true });
 // the journal's folder is the system's and the administrators' alone: what is in the journal is put back as the
 // system. (A journal file named on the command line — a test's — is where it is.)
-if (all('--journal').length === 0 && !(await onlySystem(dirname(journal)))) say(`the folder ${dirname(journal)} couldn't be closed to other accounts`);
+if (all('--journal').length > 0) mkdirSync(dirname(journal), { recursive: true });
+else {
+  const { closed, aside } = await systemFolder(dirname(journal));
+  for (const path of aside) say(`something another account had put in the journal's place was moved aside: ${path}`);
+  if (!closed) say(`the folder ${dirname(journal)} couldn't be closed to other accounts`);
+}
 await prepareProcesses();
 const service = await prepareSessions();
 

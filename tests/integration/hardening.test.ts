@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { SimClassroom, type SimOptions } from '../../scripts/class/sim';
 import { batches } from '@domain/files/batches';
+import { TOKEN_HEADER } from '@contracts/network/http';
 import { uploadOf } from '@contracts/network/messages';
 import { hashFile } from '@infrastructure/fs/files';
 import { WRONG_CODES } from '@application/teacher/wrong-codes';
@@ -111,16 +112,15 @@ describe('the log and the disk can\'t be filled', () => {
     expect(await sokha.exam!.backUp()).toBe(1);
   });
 
-  it('one address reports installed apps for a lab\'s worth of computers, not more', async () => {
+  it('installed apps are taken only from a computer a student has joined on, and only about that computer', async () => {
     const seen: string[] = [];
     const sim = await started({ server: { inventory: async (r) => { seen.push(r.pc); return true; } } });
-    const post = (pc: string) => fetch(url(sim, '/inventory'), { method: 'POST', body: JSON.stringify({ v, pc, profiles: [], apps: [] }) });
-    const answers: number[] = [];
-    for (let i = 0; i < 70; i++) answers.push((await post(`PC-${i}`)).status);
-    expect(answers.filter((s) => s === 200)).toHaveLength(60);
-    expect(answers.at(-1)).toBe(409);
-    // a computer that already reported may again
-    expect((await post('PC-3')).status).toBe(200);
+    const dara = sim.student('Dara Kim');
+    const post = (pc: string, token?: string) => fetch(url(sim, '/inventory'), { method: 'POST', headers: token ? { [TOKEN_HEADER]: token } : {}, body: JSON.stringify({ v, pc, profiles: [], apps: [] }) });
+    expect((await post(dara.pc)).status).toBe(401);
+    expect((await post(dara.pc, 'made-up')).status).toBe(401);
+    expect((await post('PC-that-is-not-there', dara.session!.token!)).status).toBe(200);
+    expect(seen).toEqual([dara.pc]);
   });
 });
 

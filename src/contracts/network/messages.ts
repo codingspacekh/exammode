@@ -97,7 +97,8 @@ export type Beacon = z.infer<typeof beacon>;
 export const stopped = z.object({ v, type: z.literal('stopped'), token: id, pc: id, instanceId: id, at: time });
 export type Stopped = z.infer<typeof stopped>;
 
-/** A lab computer says what it has installed (F-31a): `POST /inventory`, when it finds a teacher's laptop. */
+/** A lab computer says what it has installed (F-31a): `POST /inventory`, with the
+ *  student's token (TOKEN_HEADER), when one has joined an exam of that teacher's. */
 export const inventory = z.object({ v, pc: id.max(80), profiles: z.array(z.string().min(1).max(60)).max(60), apps: z.array(installedApp).max(MAX_APPS) });
 export type Inventory = z.infer<typeof inventory>;
 
