@@ -91,9 +91,10 @@ describe('§2.4 ExamMode knows who answers', () => {
   it('… and says it to an account that isn\'t an administrator, as a lab\'s may be', async () => {
     const user = 'exammode-test';
     const folder = 'C:\\Users\\Public\\exammode-test';
-    const password = `Ex-${Math.random().toString(36).slice(2)}-9Z!`;
+    // (14 letters at most: with more, `net user` asks a question)
+    const password = `Ex-9${Math.random().toString(36).slice(2, 10).padEnd(8, '0')}Z!`;
     mkdirSync(folder, { recursive: true });
-    await run('net.exe', ['user', user, password, '/add']);
+    expect(await run('net.exe', ['user', user, password, '/add'])).toMatchObject({ ok: true });
     try {
       // (the two files that ask Windows have no imports from the project: Node runs them as they are)
       const file = (name: string) => JSON.stringify(pathToFileURL(resolve('src/infrastructure/windows', name)).href);
