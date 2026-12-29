@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { SimClassroom, type SimOptions } from '../../scripts/class/sim';
-import { batches, hashFile, uploadOf } from '@infrastructure/fs/exam-folder';
+import { batches } from '@domain/files/batches';
+import { uploadOf } from '@contracts/network/messages';
+import { hashFile } from '@infrastructure/fs/files';
 import { WRONG_CODES } from '@application/teacher/classroom';
 import { later } from './helpers';
 
@@ -196,12 +198,12 @@ describe('a student\'s work gets to the teacher whatever is in the folder, and a
     const dara = sim.student('Dara Kim');
     for (let i = 0; i < 450; i++) await dara.write(`project/lib/part-${i}.py`, `x = ${i}`);
     const requests: number[] = [];
-    const real = dara.exam!['options'].send!;
-    dara.exam!['options'].send = (async (input: string | URL | Request, init?: RequestInit) => {
-      const form = init?.body as FormData;
-      requests.push([...form.keys()].filter((k) => k !== 'meta').length);
-      return real(input, init);
-    }) as typeof fetch;
+    const { laptop } = dara.exam!['options'];
+    const real = laptop.send.bind(laptop);
+    laptop.send = (at, upload, folder, attach) => {
+      requests.push(attach.length);
+      return real(at, upload, folder, attach);
+    };
     const receipt = await dara.handIn();
     expect(receipt?.files).toHaveLength(450);
     // three parts of the files, then the hand-in: the list alone

@@ -3,16 +3,15 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocketServer } from 'ws';
 import type { ExamForm } from '@contracts/ipc/teacher';
+import { connectionOf } from '@contracts/network/connection';
 import { PROTOCOL_VERSION } from '@contracts/network/messages';
 import { newKeyPair } from '@infrastructure/crypto/keys';
 import { issue } from '@infrastructure/crypto/licence';
 import { type Trust } from '@domain/trust/licence';
-import { connectionOf, signMessage, type Identity } from '@infrastructure/crypto/signed';
-import { StudentExam } from '@application/student/exam';
-import { StudentFlow } from '@application/student/flow';
-import { Session } from '@application/student/session';
+import { signMessage, type Identity } from '@infrastructure/crypto/signed';
 import { MAX_PACKET } from '@infrastructure/network/beacon';
 import { TeacherDesk } from '@application/teacher/desk';
+import { studentExam, studentFlow, studentSession } from '../../src/main/compose/student';
 import { eventually, later, tempFolder } from './helpers';
 
 const author = newKeyPair();
@@ -26,7 +25,7 @@ const FORM: ExamForm = { teacher: 'Ms Srey Leak', title: 'Term 1', className: 'Y
 /** A teacher's laptop and a lab computer that believes only the author's licences. */
 async function room(teacher?: Identity, believes: Trust = trust) {
   const root = await tempFolder();
-  const flow = new StudentFlow({ pc: 'PC-14', examRoot: join(root, 'Exam'), bootId: 'boot', remember: join(root, 'exam.json'), discoveryPort: 0, trust: believes, timing: { beatMs: 40, retryMs: 40, clockMs: 20, graceMs: 40 } });
+  const flow = studentFlow({ pc: 'PC-14', examRoot: join(root, 'Exam'), bootId: 'boot', remember: join(root, 'exam.json'), discoveryPort: 0, trust: believes, timing: { beatMs: 40, retryMs: 40, clockMs: 20, graceMs: 40 } });
   await flow.start();
   later(() => flow.stop());
   const desk = await TeacherDesk.open({ db: join(root, 'exammode.db'), handIns: join(root, 'Hand-ins'), port: 0, tickMs: 30, refreshMs: 0, identity: teacher, beacon: { everyMs: 50, port: flow.discoveryPort, targets: () => ['127.0.0.1'] } });
@@ -81,7 +80,7 @@ describe('F-44 only a licensed teacher\'s exam, and only that teacher\'s laptop'
     /** ExamMode started again by the Guard, with what the file says now: did it ask to join, and whose key is pinned? */
     const back = async (change: (was: typeof kept) => unknown) => {
       await writeFile(file, JSON.stringify(change(structuredClone(kept))));
-      const again = new StudentFlow({ pc: 'PC-14', examRoot: join(root, 'Exam'), bootId: 'boot', remember: file, discoveryPort: false, trust, timing: { beatMs: 40, retryMs: 40, clockMs: 20 } });
+      const again = studentFlow({ pc: 'PC-14', examRoot: join(root, 'Exam'), bootId: 'boot', remember: file, discoveryPort: false, trust, timing: { beatMs: 40, retryMs: 40, clockMs: 20 } });
       const joins: (string | undefined)[] = [];
       const join_ = again.join.bind(again);
       again.join = async (...args) => {
@@ -104,7 +103,7 @@ describe('F-44 only a licensed teacher\'s exam, and only that teacher\'s laptop'
     expect(await back((was) => ({ ...was, exam: { ...was.exam, teacherKey: other.licence.key } }))).toEqual([teacher.licence.key]);
     // a file that isn't one is nothing to come back to
     await writeFile(file, '{ not json');
-    const broken = new StudentFlow({ pc: 'PC-14', examRoot: join(root, 'Exam'), bootId: 'boot', remember: file, discoveryPort: false, trust });
+    const broken = studentFlow({ pc: 'PC-14', examRoot: join(root, 'Exam'), bootId: 'boot', remember: file, discoveryPort: false, trust });
     await expect(broken.resume(runId)).resolves.toBeUndefined();
     expect(broken.session).toBeUndefined();
   });
@@ -146,7 +145,7 @@ describe('F-44 after joining, only the pinned teacher\'s messages count', () => 
         if (msg.type === 'join') resolve({ nonce: connectionOf(msg)!, plain: msg.nonce, say: (m) => ws.send(JSON.stringify(m)) });
       }));
     });
-    const session = new Session({ host: '127.0.0.1', port: (server.address() as { port: number }).port, teacherKey: teacher.licence.key, runId: 'r-1', studentId: 's-1', code: '1234', pc: 'PC-14', instanceId: 'i-1', bootId: 'b-1', beatMs: 1000, retryMs: 1000 });
+    const session = studentSession({ host: '127.0.0.1', port: (server.address() as { port: number }).port, teacherKey: teacher.licence.key, runId: 'r-1', studentId: 's-1', code: '1234', pc: 'PC-14', instanceId: 'i-1', bootId: 'b-1', beatMs: 1000, retryMs: 1000 });
     later(() => session.close());
     const answer = session.join();
     return { session, answer, ...(await joined) };
@@ -212,7 +211,7 @@ describe('F-44 after joining, only the pinned teacher\'s messages count', () => 
       asked++;
       return new Response(JSON.stringify({ v, ok: true, type: 'receipt', code: 'ABC-DEF', files: [] }), { status: 200 });
     }) as typeof fetch;
-    const work = new StudentExam(session, { folder, backupMs: 60_000, retryMs: 20, send });
+    const work = studentExam(session, { folder, backupMs: 60_000, retryMs: 20, request: send });
     later(() => work.stop());
     await work.begin();
     await writeFile(join(folder, 'Report.docx'), 'my work');

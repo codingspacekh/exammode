@@ -11,6 +11,7 @@ import type { Change } from '@domain/lockdown/journal';
 import type { LockAsk } from '@domain/lockdown/plan';
 import { GUARD_PORT, request, type Ask, type Body, type Reply, type Request, type Watched } from '@contracts/guard/channel';
 import type { GuardService } from '@application/ports/guard';
+import type { GuardPort } from '@application/ports/lab-computer';
 
 export type { Ask, Reply, Request };
 
@@ -79,7 +80,7 @@ async function answer(guard: GuardService, msg: Request, caller: Caller, planFor
 }
 
 /** ExamMode's end: one question, one answer. Fails if the Guard isn't there. */
-export class GuardClient {
+export class GuardClient implements GuardPort {
   private next = 1;
 
   constructor(private readonly at: Endpoint = GUARD, private readonly pid: number = process.pid, private readonly timeoutMs = 30_000) {}

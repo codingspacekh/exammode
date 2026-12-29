@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { ExamForm } from '@contracts/ipc/teacher';
 import { runChecks, type AppToClose } from '@domain/lockdown/checks';
-import { StudentFlow } from '@application/student/flow';
+import type { StudentFlow } from '@application/student/flow';
+import { studentFlow } from '../../src/main/compose/student';
 import type { LockEvents, LockInfo, Lockdown } from '@application/student/lockdown';
 import { TeacherDesk, type DeskOptions } from '@application/teacher/desk';
 import { eventually, later, tempFolder } from './helpers';
@@ -71,7 +72,7 @@ async function lab(over: Partial<DeskOptions> = {}, lockdown?: Lockdown, trust?:
   const clock = { ahead: 0 };
   const now = () => Date.now() + clock.ahead;
   const student = async (pc: string) => {
-    const flow = new StudentFlow({ pc, examRoot: join(root, pc), bootId: `boot-${pc}`, remember: join(root, pc, 'exam.json'), discoveryPort: 0, now, trust, lockdown: pc === 'PC-14' ? lockdown : undefined, installed: async () => INSTALLED[pc], timing: { beatMs: 40, retryMs: 40, clockMs: 20, graceMs: 40 } });
+    const flow = studentFlow({ pc, examRoot: join(root, pc), bootId: `boot-${pc}`, remember: join(root, pc, 'exam.json'), discoveryPort: 0, now, trust, lockdown: pc === 'PC-14' ? lockdown : undefined, installed: async () => INSTALLED[pc], timing: { beatMs: 40, retryMs: 40, clockMs: 20, graceMs: 40 } });
     await flow.start();
     later(() => flow.stop());
     return flow;
@@ -614,7 +615,7 @@ describe('M4 locking the lab computer, in the student\'s flow (F-04–F-07, F-12
     await eventually(() => expect(card(desk, 'Sokha Chan')).toMatchObject({ state: 'left', leftHow: 'stoppedSuddenly' }));
 
     // … and starts ExamMode again with --resume: a new ExamMode, which remembers the exam
-    const again = new StudentFlow({ pc: 'PC-14', examRoot: join(root, 'PC-14'), bootId: 'boot-PC-14', discoveryPort: false, remember: join(root, 'PC-14', 'exam.json'), timing: { beatMs: 40, retryMs: 40 } });
+    const again = studentFlow({ pc: 'PC-14', examRoot: join(root, 'PC-14'), bootId: 'boot-PC-14', discoveryPort: false, remember: join(root, 'PC-14', 'exam.json'), timing: { beatMs: 40, retryMs: 40 } });
     later(() => again.stop());
     await again.resume('another-run');
     expect(again.state().screen).toBe('join');
@@ -624,7 +625,7 @@ describe('M4 locking the lab computer, in the student\'s flow (F-04–F-07, F-12
     // Close: it stops asking, and forgets the exam
     again.giveUp();
     await eventually(() => expect(existsSync(join(root, 'PC-14', 'exam.json'))).toBe(false));
-    const third = new StudentFlow({ pc: 'PC-14', examRoot: join(root, 'PC-14'), bootId: 'boot-PC-14', discoveryPort: false, remember: join(root, 'PC-14', 'exam.json') });
+    const third = studentFlow({ pc: 'PC-14', examRoot: join(root, 'PC-14'), bootId: 'boot-PC-14', discoveryPort: false, remember: join(root, 'PC-14', 'exam.json') });
     await third.resume(desk.state().run!.id);
     expect(third.state().screen).toBe('join');
   });

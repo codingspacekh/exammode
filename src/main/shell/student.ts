@@ -16,8 +16,9 @@ import { dirname, join } from 'node:path';
 import { app, clipboard, dialog, screen, shell, type BrowserWindow } from 'electron';
 import type { BrowserState } from '@contracts/ipc/browser';
 import type { StudentState } from '@contracts/ipc/student';
-import { StudentFlow } from '@application/student/flow';
-import type { WindowsLockdown } from '@infrastructure/windows/lockdown';
+import { studentFlow } from '../compose/student';
+import { LabLockdown } from '@application/student/lab-lockdown';
+import { GuardClient } from '@infrastructure/guard/channel';
 import { ExamBrowser } from './browser';
 import { createWindow, serve } from './windows';
 
@@ -31,10 +32,10 @@ const number = (text: string | undefined): number | undefined => (text ? Number(
 
 /** The lock, on a lab computer: Windows, and an installed ExamMode — or a development build told to lock
  *  (EXAMMODE_LOCK=1). Otherwise exams run unlocked. The switches below are for development and tests only. */
-async function lockdownFor(env: NodeJS.ProcessEnv): Promise<WindowsLockdown | undefined> {
+async function lockdownFor(env: NodeJS.ProcessEnv): Promise<LabLockdown | undefined> {
   if (process.platform !== 'win32' || !(app.isPackaged || env.EXAMMODE_LOCK === '1')) return undefined;
   const dev = !app.isPackaged;
-  const { WindowsLockdown } = await import('@infrastructure/windows/lockdown');
+  const { windowsComputer } = await import('@infrastructure/windows/computer');
   const { listProcesses } = await import('@infrastructure/windows/processes');
   const running = dev && (env.EXAMMODE_ALLOW_RUNNING === '1' || env.EXAMMODE_KEEP_REACHABLE) ? await listProcesses(false) : [];
   const images = (keep: (p: (typeof running)[number]) => boolean) => [...new Set(running.filter((p) => p.image && keep(p)).map((p) => p.image!))];
@@ -43,13 +44,11 @@ async function lockdownFor(env: NodeJS.ProcessEnv): Promise<WindowsLockdown | un
   // programs that stay reachable through the firewall, by the start of their file's name
   const prefixes = (env.EXAMMODE_KEEP_REACHABLE ?? '').split(',').filter(Boolean).map((p) => p.toLowerCase());
   const keepReachable = images((p) => prefixes.some((prefix) => p.image!.slice(p.image!.lastIndexOf('\\') + 1).toLowerCase().startsWith(prefix)));
-  return new WindowsLockdown({
-    examMode: process.execPath,
-    guard: (dev && env.EXAMMODE_GUARD_EXE) || join(dirname(process.execPath), 'ExamModeGuard.exe'),
-    displays: () => screen.getAllDisplays().length,
-    clearClipboard: () => clipboard.clear(),
-    profiles: join(app.getPath('userData'), 'exam-profiles'),
-    endpoint: dev && env.EXAMMODE_GUARD_PORT ? { host: '127.0.0.1', port: Number(env.EXAMMODE_GUARD_PORT) } : undefined,
+  const guard = (dev && env.EXAMMODE_GUARD_EXE) || join(dirname(process.execPath), 'ExamModeGuard.exe');
+  const computer = windowsComputer({ displays: () => screen.getAllDisplays().length, clearClipboard: () => clipboard.clear(), profiles: join(app.getPath('userData'), 'exam-profiles') });
+  const client = new GuardClient(dev && env.EXAMMODE_GUARD_PORT ? { host: '127.0.0.1', port: Number(env.EXAMMODE_GUARD_PORT) } : undefined);
+  return new LabLockdown(computer, client, {
+    examMode: process.execPath, guard,
     allowVirtual: dev && env.EXAMMODE_ALLOW_VM === '1',
     alsoAllow, keepReachable,
   });
@@ -59,7 +58,7 @@ export async function runStudent(): Promise<void> {
   const env = devEnv();
   const log = fileLog(join(app.getPath('userData'), 'exammode.log'));
   const lockdown = await lockdownFor(env);
-  const flow = new StudentFlow({
+  const flow = studentFlow({
     lockdown,
     pc: env.EXAMMODE_PC ?? hostname().replace(/\.local$/, ''),
     examRoot: env.EXAMMODE_EXAM_ROOT ?? join(app.getPath('documents'), 'ExamMode'),

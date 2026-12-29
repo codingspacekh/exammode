@@ -4,13 +4,14 @@
  * It decides nothing about the exam: the teacher's laptop does (D5).
  */
 import type { ReportKind } from '@domain/exam/events';
-import { randomBytes } from 'node:crypto';
-import { WebSocket } from 'ws';
 import { MAX_LOCAL_LOG, PROTOCOL_VERSION, parseFromTeacher, type ExamInfo, type FromStudent, type FromTeacher, type LeftInfo, type RefusedReason } from '@contracts/network/messages';
 import type { CheckResult } from '@domain/session/attempt';
-import { checkMessage, connectionOf } from '@infrastructure/crypto/signed';
+import { connectionOf } from '@contracts/network/connection';
 import { clockOffset, isTimeUp, teacherTime } from '@domain/session/time';
 import { WS_PATH, baseOf } from '@contracts/network/http';
+import type { Connect, Connection } from '../ports/teacher-laptop';
+import type { TeacherSignatures } from '../ports/trust';
+import { randomWord } from '../random';
 
 export type SessionState =
   /** not connected yet, or asking */
@@ -44,8 +45,9 @@ export interface SessionOptions extends Seat {
   /** how often this computer's count is checked against the end */
   clockMs?: number;
   now?: () => number;
-  /** opens the connection; a test can stand in for the network here */
-  connect?: (url: string) => WebSocket;
+  /** opens the connection to the teacher's laptop */
+  connect: Connect;
+  signatures: Pick<TeacherSignatures, 'checkMessage'>;
 }
 
 type LogEntry = { at: number; kind: string; details: Record<string, unknown> };
@@ -65,7 +67,7 @@ export class Session {
   /** the app in front, sent with every beat */
   front?: string;
 
-  private ws?: WebSocket;
+  private connection?: Connection;
   private offset = 0;
   private seq = 0;
   private asked = 0;
@@ -76,8 +78,8 @@ export class Session {
   ignored = 0;
   private toldTimeUp = false;
   private localLog: LogEntry[] = [];
-  private timers: NodeJS.Timeout[] = [];
-  private retry?: NodeJS.Timeout;
+  private timers: ReturnType<typeof setTimeout>[] = [];
+  private retry?: ReturnType<typeof setTimeout>;
   private readonly listeners = new Set<(e: SessionEvent) => void>();
   private answered?: (reply: 'joined' | RefusedReason | 'unreachable') => void;
   private readonly now: () => number;
@@ -86,9 +88,9 @@ export class Session {
     this.now = options.now ?? Date.now;
   }
 
-  /** `http://host:port`, for the files. */
-  get base(): string {
-    return baseOf(this.options);
+  /** The teacher's laptop, for the files. */
+  get at(): { host: string; port: number } {
+    return { host: this.options.host, port: this.options.port };
   }
 
   /** The licensed teacher's key, if this exam has one. */
@@ -161,17 +163,17 @@ export class Session {
 
   /** Cuts the connection as a pulled cable would, for tests and the simulated classroom. */
   drop(): void {
-    this.ws?.terminate();
+    this.connection?.drop();
   }
 
   // ── inside ────────────────────────────────────────────────────────────────────────────────────────────────────
 
   private get connected(): boolean {
-    return this.ws?.readyState === WebSocket.OPEN;
+    return this.connection?.open === true;
   }
 
   private send(msg: FromStudent): void {
-    if (this.connected) this.ws!.send(JSON.stringify(msg));
+    if (this.connected) this.connection!.send(JSON.stringify(msg));
   }
 
   /** What happened with no contact, for when it returns. It has a size: a record too long to send would keep
@@ -197,9 +199,9 @@ export class Session {
   private finish(state: SessionState, reason?: RefusedReason): void {
     for (const timer of this.timers.splice(0)) clearInterval(timer);
     clearTimeout(this.retry);
-    const ws = this.ws;
-    this.ws = undefined;
-    ws?.close();
+    const { connection } = this;
+    this.connection = undefined;
+    connection?.close();
     this.become(state, reason);
     this.reply(reason ?? 'unreachable');
   }
@@ -210,45 +212,48 @@ export class Session {
   }
 
   private open(): void {
-    let ws: WebSocket;
     try {
-      ws = (this.options.connect ?? ((url) => new WebSocket(url)))(`${baseOf(this.options, 'ws')}${WS_PATH}`);
+      const connection = this.options.connect(`${baseOf(this.options, 'ws')}${WS_PATH}`, {
+        opened: () => this.ask(),
+        message: (text) => {
+          if (connection === this.connection) this.read(text);
+        },
+        closed: () => {
+          if (connection === this.connection) this.lost();
+        },
+      });
+      this.connection = connection;
     } catch {
-      return this.lost();
+      this.lost();
     }
-    this.ws = ws;
-    ws.on('open', () => this.ask());
-    ws.on('message', (data) => {
-      if (ws !== this.ws) return;
-      let raw: unknown;
-      try {
-        raw = JSON.parse(String(data));
-      } catch {
-        return;
-      }
-      // F-44: with a licensed teacher, a message that isn't that teacher's, for this connection, in order, is
-      // as if it never came — whatever it says
-      const key = this.options.teacherKey;
-      if (key) {
-        const n = checkMessage(raw, this.nonce, this.lastN, key);
-        if (n === undefined) return void this.ignored++;
-        this.lastN = n;
-      }
-      const parsed = parseFromTeacher(raw);
-      if (parsed.ok) this.heard(parsed.msg);
-      else if (parsed.reason !== 'invalid') this.finish('refused', 'update');
-    });
-    ws.on('error', () => undefined);
-    ws.on('close', () => {
-      if (ws === this.ws) this.lost();
-    });
+  }
+
+  /** A message as it came: read, checked, and only then heard. */
+  private read(text: string): void {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      return;
+    }
+    // F-44: with a licensed teacher, a message that isn't that teacher's, for this connection, in order, is as if
+    // it never came — whatever it says
+    const key = this.options.teacherKey;
+    if (key) {
+      const n = this.options.signatures.checkMessage(raw, this.nonce, this.lastN, key);
+      if (n === undefined) return void this.ignored++;
+      this.lastN = n;
+    }
+    const parsed = parseFromTeacher(raw);
+    if (parsed.ok) this.heard(parsed.msg);
+    else if (parsed.reason !== 'invalid') this.finish('refused', 'update');
   }
 
   /** With a token: the same ExamMode, back after a gap. Without: a join. */
   private ask(): void {
     this.asked = this.now();
     const { runId, studentId, code, pc, instanceId, bootId } = this.options;
-    const nonce = randomBytes(18).toString('base64url');
+    const nonce = randomWord(18);
     const msg: FromStudent = this.token
       ? { v: PROTOCOL_VERSION, type: 'resume', token: this.token, instanceId, localLog: this.localLog, nonce }
       : { v: PROTOCOL_VERSION, type: 'join', runId, studentId, code, pc, instanceId, bootId, nonce };
@@ -260,7 +265,7 @@ export class Session {
 
   /** The connection is gone, or couldn't be made. */
   private lost(): void {
-    this.ws = undefined;
+    this.connection = undefined;
     if (OVER.includes(this.state)) return;
     // the teacher's laptop was never reached: say so, and leave trying again to the student
     if (this.state === 'joining' && this.answered) return this.finish('closed');

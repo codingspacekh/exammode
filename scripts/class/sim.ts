@@ -9,10 +9,12 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { WebSocket } from 'ws';
+import { urlOf } from '@contracts/network/http';
 import { PROTOCOL_VERSION } from '@contracts/network/messages';
-import { StudentExam, BACKUP_MS, GRACE_MS, type Receipt } from '@application/student/exam';
-import { Session } from '@application/student/session';
+import { type StudentExam, BACKUP_MS, GRACE_MS, type Receipt } from '@application/student/exam';
+import type { Session } from '@application/student/session';
+import { connect } from '@infrastructure/network/teacher-laptop';
+import { studentExam, studentSession } from '../../src/main/compose/student';
 import { BeaconSender } from '@infrastructure/network/beacon';
 import { Classroom, type ClassroomOptions, type StudentView } from '@application/teacher/classroom';
 import { ClassroomServer, type ServerOptions } from '@infrastructure/network/server';
@@ -163,18 +165,18 @@ export class SimStudent {
     const { clock, server, room } = this.sim;
     if (over.pc) this.pc = over.pc;
     this.instanceId = randomUUID();
-    this.session = new Session({
+    this.session = studentSession({
       host: '127.0.0.1', port: server.port, runId: room.id, studentId: over.studentId ?? this.id, code: over.code ?? this.sim.code,
       pc: this.pc, instanceId: this.instanceId, bootId: this.bootId,
       beatMs: clock.ms(2000), retryMs: clock.ms(2000), clockMs: clock.ms(250), now: () => clock.now() + this.fast,
-      connect: (url) => {
+      connect: (url, on) => {
         if (this.unplugged) throw new Error('unplugged');
-        return new WebSocket(url);
+        return connect(url, on);
       },
     });
-    this.exam = new StudentExam(this.session, {
+    this.exam = studentExam(this.session, {
       folder: this.folder, backupMs: clock.ms(this.sim.backupMs), retryMs: clock.ms(2000), graceMs: clock.ms(GRACE_MS),
-      send: (...args) => (this.unplugged ? Promise.reject(new Error('unplugged')) : fetch(...args)),
+      request: (...args) => (this.unplugged ? Promise.reject(new Error('unplugged')) : fetch(...args)),
     });
     return this.session.join();
   }
@@ -209,7 +211,7 @@ export class SimStudent {
     const instanceId = this.session?.seat.instanceId;
     this.stop();
     if (!guard || !token || !instanceId) return;
-    await fetch(`${this.session!.base}/stopped`, {
+    await fetch(urlOf(this.session!.at, 'stopped'), {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ v: PROTOCOL_VERSION, type: 'stopped', token, pc: this.pc, instanceId, at: this.sim.clock.now() }),
     });

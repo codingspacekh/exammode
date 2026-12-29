@@ -2,8 +2,9 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { newKeyPair } from '@infrastructure/crypto/keys';
-import { issue } from '@infrastructure/crypto/licence';
-import { parseRequest } from '@domain/trust/licence';
+import { issue, licenceKeys } from '@infrastructure/crypto/licence';
+import { licenceFiles } from '@infrastructure/fs/licence-files';
+import { parseRequest, type Trust } from '@domain/trust/licence';
 import { TeacherLicence, licenceLine, type Vault } from '@application/licence/licence';
 import { tempFolder } from './helpers';
 
@@ -19,10 +20,13 @@ const vault = (secret: string): Vault => ({
   },
 });
 
+/** The teacher's laptop, with its settings in `folder`. */
+const laptopIn = (folder: string, believes: Trust, opens: Vault) => new TeacherLicence(licenceFiles(folder), licenceKeys, believes, opens);
+
 describe('F-44 a teacher asks for a licence, and loads it', () => {
   async function teacher() {
     const folder = join(await tempFolder(), 'settings');
-    return { folder, laptop: new TeacherLicence(folder, trust, vault('this-mac')) };
+    return { folder, laptop: laptopIn(folder, trust, vault('this-mac')) };
   }
   /** what the author does with the email: `npm run licence` */
   const answer = async (text: string, folder: string, by = author.privateKey) => {
@@ -58,7 +62,7 @@ describe('F-44 a teacher asks for a licence, and loads it', () => {
     const { text } = (await laptop.request(FORM, '')) as { text: string };
     const loaded = await laptop.load(await answer(text, folder));
     expect(loaded).toMatchObject({ ok: true, licence: { name: 'Srey Leak', id: '0042' } });
-    const again = await new TeacherLicence(folder, trust, vault('this-mac')).identity();
+    const again = await laptopIn(folder, trust, vault('this-mac')).identity();
     expect(again?.licence.key).toBe(parseRequest(text)!.key);
     expect(licenceLine(again!.licence)).toBe('Srey Leak · Riverside High School · licence 0042');
   });
@@ -87,8 +91,8 @@ describe('F-44 a teacher asks for a licence, and loads it', () => {
     const { folder, laptop } = await teacher();
     const { text } = (await laptop.request(FORM, '')) as { text: string };
     await laptop.load(await answer(text, folder));
-    expect(await new TeacherLicence(folder, trust, vault('a-lab-pc')).identity()).toBeUndefined();
+    expect(await laptopIn(folder, trust, vault('a-lab-pc')).identity()).toBeUndefined();
     // … nor with a licence the author has taken back
-    expect(await new TeacherLicence(folder, { ...trust, withdrawn: ['0042'] }, vault('this-mac')).identity()).toBeUndefined();
+    expect(await laptopIn(folder, { ...trust, withdrawn: ['0042'] }, vault('this-mac')).identity()).toBeUndefined();
   });
 });

@@ -1,27 +1,20 @@
 /**
  * Finding exams from a lab computer (F-01, architecture §2.7): listen for the teachers' announcements and list what
- * is heard. If the network doesn't carry them (R3), the teacher's computer name can be typed in: `examsAt` asks
- * that computer directly.
+ * is heard. If the network doesn't carry them (R3), the teacher's computer name can be typed in
+ * (teacher-laptop.ts, `examsAt`).
  */
 import { createSocket, type Socket } from 'node:dgram';
-import { lookup } from 'node:dns/promises';
 import { PROTOCOL_VERSION, beacon, type Beacon } from '@contracts/network/messages';
-import { PORTS, ROUTES, urlOf } from '@contracts/network/http';
-import type { Trust } from '@domain/trust/licence';
+import { PORTS } from '@contracts/network/http';
+import { ANYONE, type Trust } from '@domain/trust/licence';
+import type { ExamsNearby, Found } from '@application/ports/teacher-laptop';
 import { teacherOf } from '../crypto/signed';
-
-/** An open exam, and the computer it is on. */
-export interface Found extends Beacon { host: string; heardAt: number; /** the licensed teacher's key, which this exam's messages must be signed with (F-44); none: a development build's teacher */ teacherKey?: string }
-
-/** A development build's trust: any teacher, licensed or not. */
-export const ANYONE: Trust = { authorKeys: [], allowUnsigned: true };
 
 /** An announcement as an exam to list — only a licensed teacher's (F-44). */
 export function listed(b: Beacon, trust: Trust, host: string, heardAt: number): Found | undefined {
   const key = teacherOf(b, trust, host);
   return key === undefined ? undefined : { ...b, host, heardAt, ...(key ? { teacherKey: key } : {}) };
 }
-export interface Name { id: string; name: string; email?: string }
 
 /** An exam not heard of for this long is taken off the list: its beacon comes every 2 s. */
 export const STALE_MS = 6000;
@@ -34,7 +27,7 @@ export interface DiscoveryOptions {
   now?: () => number;
 }
 
-export class Discovery {
+export class Discovery implements ExamsNearby {
   private readonly heard = new Map<string, Found>();
   private readonly listeners = new Set<(found: Found[]) => void>();
   private socket?: Socket;
@@ -103,24 +96,4 @@ export class Discovery {
     this.listed = listed;
     for (const listener of this.listeners) listener(found);
   }
-}
-
-/** The exams open on a computer whose name or address was typed in (F-01's fallback). None if it can't be reached. */
-export async function examsAt(host: string, port: number = PORTS.classroom, now: () => number = Date.now, get: typeof fetch = fetch, trust: Trust = ANYONE): Promise<Found[]> {
-  try {
-    // the name is looked up first: an announcement counts only when it comes from one of the addresses in it
-    const address = await lookup(host, { family: 4 }).then((found) => found.address, () => host);
-    const res = await get(urlOf({ host: address, port }, 'exams'), { signal: AbortSignal.timeout(3000) });
-    const exams = ROUTES.exams.reply.safeParse(await res.json());
-    return exams.success ? exams.data.filter((e) => e.v === PROTOCOL_VERSION).flatMap((e) => listed(e, trust, address, now()) ?? []) : [];
-  } catch {
-    return [];
-  }
-}
-
-/** The class list of an exam, to pick a name from (F-02). */
-export async function namesOf(exam: { host: string; port: number; runId: string }, get: typeof fetch = fetch): Promise<Name[]> {
-  const res = await get(urlOf(exam, 'students', { run: exam.runId }), { signal: AbortSignal.timeout(3000) });
-  const list = res.ok ? ROUTES.students.reply.safeParse(await res.json()) : undefined;
-  return list?.success ? list.data.students : [];
 }

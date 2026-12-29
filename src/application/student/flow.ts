@@ -2,45 +2,52 @@
  * The student's side of ExamMode without its windows: finding exams, joining, the exam, the hand-in — and the one
  * state the student's screens show (architecture §2.2): 01 Join, 02 the checks and the lock, 03 Waiting, 04 the
  * exam bar and its apps, 08 Leave, 09 Hand in, 09b Handed in, 10 Can't join. What locks the computer is passed in
- * (`lockdown`); with none — a Mac, a development build — joining goes straight to waiting.
+ * (`FlowPorts`); with no lockdown — a Mac, a development build — joining goes straight to waiting.
  */
 import type { ReportKind } from '@domain/exam/events';
-import { z } from 'zod';
-import { beacon, type Beacon } from '@contracts/network/messages';
-import type { Trust } from '@domain/trust/licence';
-import type { Installed } from '@domain/profiles/inventory';
-import { PROTOCOL_VERSION } from '@contracts/network/messages';
-import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
 import { folderName } from '@domain/files/names';
-import type { FoundExam, JoinError, Name, StudentState } from '@contracts/ipc/student';
 import { examProfiles } from '@domain/profiles/exam-apps';
+import type { Installed } from '@domain/profiles/inventory';
+import { ANYONE, type Trust } from '@domain/trust/licence';
+import type { FoundExam, JoinError, StudentState } from '@contracts/ipc/student';
 import type { ExamInfo } from '@contracts/network/messages';
-import { ANYONE, Discovery, examsAt, listed, namesOf, type Found } from '@infrastructure/network/discovery';
+import type { ExamFolder } from '../ports/exam-folder';
+import type { KeptText } from '../ports/kept-text';
+import type { Connect, ExamsNearby, TeacherLaptop } from '../ports/teacher-laptop';
+import type { TeacherSignatures } from '../ports/trust';
 import { StudentExam, type Receipt } from './exam';
+import { ExamList } from './exam-list';
+import { ExamMemory } from './exam-memory';
+import { InstalledApps } from './installed-apps';
 import type { Lockdown } from './lockdown';
+import { PutBack } from './put-back';
 import { Session, type SessionOptions } from './session';
-import { urlOf } from '@contracts/network/http';
 
-export interface FlowOptions {
-  /** this computer's name */
-  pc: string;
-  /** where Exam folders are made: one per run and student inside it */
-  examRoot: string;
-  /** new for every Windows boot */
-  bootId: string;
-  /** the port to listen on for teachers' announcements; false: don't listen */
-  discoveryPort?: number | false;
-  /** the teacher's port, for a computer name that was typed in */
-  teacherPort?: number;
-  now?: () => number;
-  /** a file that remembers the exam this computer is in, for coming back after ExamMode stopped (F-20) */
-  remember?: string;
+/** What the flow reaches the system through. */
+export interface FlowPorts {
+  connect: Connect;
+  signatures: TeacherSignatures;
+  laptop: TeacherLaptop;
+  /** the exams announced on the network; none: only a typed-in computer name finds one */
+  nearby?: ExamsNearby;
+  /** a student's Exam folder: one per run, and in it one per student */
+  examFolder(run: string, student: string): ExamFolder;
+  /** remembers the exam this computer is in, for coming back after ExamMode stopped (F-20) */
+  remember?: KeptText;
   /** locks this computer for an exam; none: exams run unlocked (a Mac, a development build) */
   lockdown?: Lockdown;
   /** what is installed on this computer, told to each teacher's laptop it finds (F-31a); none: nothing is told */
   installed?: () => Promise<Installed | undefined>;
+}
+
+export interface FlowOptions {
+  /** this computer's name */
+  pc: string;
+  /** new for every Windows boot */
+  bootId: string;
+  /** the teacher's port, for a computer name that was typed in */
+  teacherPort?: number;
+  now?: () => number;
   /** what went wrong, for the log file */
   log?: (where: string, what: string, error?: unknown) => void;
   /** whose exams this computer lists and joins (F-44); by default anyone's (a development build) */
@@ -49,30 +56,16 @@ export interface FlowOptions {
   timing?: Pick<SessionOptions, 'beatMs' | 'retryMs' | 'clockMs'> & { backupMs?: number; graceMs?: number };
 }
 
-/** The exam this computer is in, for coming back after ExamMode stopped: with the announcement as it was heard,
- *  signature and all — what the file says is checked again, not believed (it is in the lab account's own folder). */
-const remembered = z.object({
-  exam: z.object({ runId: z.string(), title: z.string(), teacher: z.string(), class: z.string(), minutes: z.number().optional(), host: z.string(), port: z.number(), teacherKey: z.string().optional() }),
-  student: z.object({ id: z.string(), name: z.string(), email: z.string().optional() }),
-  code: z.string(),
-  heard: beacon.optional(),
-});
-type Remembered = z.infer<typeof remembered>;
-
-/** How often, and how long, a computer that couldn't be put back is tried again: every 5 s for 10 minutes. */
-const UNLOCK_RETRY_MS = 5000;
-const UNLOCK_TRIES = 120;
-
-const toFound = (f: Found): FoundExam => ({ runId: f.runId, title: f.title, teacher: f.teacher, class: f.class, minutes: f.minutes, host: f.host, port: f.port, ...(f.teacherKey ? { teacherKey: f.teacherKey } : {}) });
-
 export class StudentFlow {
   session?: Session;
   exam?: StudentExam;
   private current: StudentState;
   private readonly listeners = new Set<(state: StudentState) => void>();
-  private readonly discovery?: Discovery;
-  /** exams found by a typed-in computer name */
-  private typed: FoundExam[] = [];
+  private readonly exams: ExamList;
+  private readonly memory: ExamMemory;
+  private readonly installed: InstalledApps;
+  private readonly putBack: PutBack;
+  private readonly lockdown?: Lockdown;
   /** the hand-in was started by the clock or by the teacher, not by the student */
   private byItself = false;
   /** the computer is being locked again after Let back in */
@@ -80,21 +73,20 @@ export class StudentFlow {
   /** the exam that was joined, as it was found */
   private found?: FoundExam;
   private readonly now: () => number;
-  private readonly toldInstalled = new Set<string>();
-  private readonly heard = new Map<string, Beacon>();
-  private unlocking?: NodeJS.Timeout;
-  private installed?: Promise<Installed | undefined>;
 
-  constructor(private readonly options: FlowOptions) {
+  constructor(private readonly ports: FlowPorts, private readonly options: FlowOptions) {
     this.now = options.now ?? Date.now;
     this.current = this.fresh();
-    if (options.discoveryPort !== false) this.discovery = new Discovery({ port: options.discoveryPort, now: this.now, trust: options.trust });
+    this.lockdown = ports.lockdown;
+    this.exams = new ExamList(ports.nearby);
+    this.memory = new ExamMemory(ports.remember, ports.signatures, options.trust);
+    this.installed = new InstalledApps(options.pc, ports.laptop, ports.installed);
+    this.putBack = new PutBack(ports.lockdown, { retryMs: options.timing?.retryMs, lockedAgain: () => this.current.locked, said: (wrong) => this.unlockSaid(wrong) });
   }
 
   /** Starts listening for exams. A network that can't be listened on isn't the end: the name can be typed. */
   async start(): Promise<void> {
-    this.discovery?.onChange(() => this.listed());
-    await this.discovery?.start().catch(() => undefined);
+    await this.exams.start(() => this.listed());
     this.listed();
   }
 
@@ -109,7 +101,7 @@ export class StudentFlow {
 
   /** The port it listens on for teachers' announcements. */
   get discoveryPort(): number | undefined {
-    return this.discovery?.port;
+    return this.exams.port;
   }
 
   /** The websites of the exam that was joined; none: the questions are on paper. */
@@ -127,56 +119,28 @@ export class StudentFlow {
     const exam = this.current.found.find((f) => f.runId === runId);
     if (!exam) return;
     this.set({ picked: runId, names: [], joinError: undefined });
-    const names = await namesOf(exam).catch(() => []);
+    const names = await this.ports.laptop.namesOf(exam).catch(() => []);
     if (this.current.picked === runId) this.set({ names });
-  }
-
-  /** An announcement as it came, by run: kept with the exam this computer joins. */
-  private keepHeard(found: Found): void {
-    const announcement: Partial<Found> = { ...found };
-    delete announcement.host;
-    delete announcement.heardAt;
-    delete announcement.teacherKey;
-    this.heard.set(found.runId, announcement as Beacon);
-    if (this.heard.size > 50) this.heard.delete(this.heard.keys().next().value!);
   }
 
   /** The teacher's computer name, typed in because no exam was found (F-01, R3). */
   async lookAt(host: string): Promise<void> {
-    const there = await examsAt(host.trim(), this.options.teacherPort, this.now, fetch, this.options.trust);
-    for (const a of there) this.keepHeard(a);
-    this.typed = there.map(toFound);
+    const there = await this.ports.laptop.examsAt(host.trim(), this.options.teacherPort, this.options.trust ?? ANYONE, this.now);
+    this.exams.typedIn(there);
     this.listed();
-    if (this.typed.length === 0) this.set({ joinError: 'unreachable' });
+    if (there.length === 0) this.set({ joinError: 'unreachable' });
   }
 
   /** ExamMode was started again by the Guard after it stopped suddenly (`--resume <run>`, F-20): it asks to join
    *  the exam it was in, as the same student — which is refused, and says so (10). Nothing happens if this
    *  computer doesn't remember that exam. */
   async resume(runId: string): Promise<void> {
-    const file = this.options.remember;
-    // (a file that can't be read, or isn't what it should be, is nothing to come back to)
-    const was = file ? await readFile(file, 'utf8').then((text) => remembered.safeParse(JSON.parse(text)).data).catch(() => undefined) : undefined;
-    if (!was || was.exam.runId !== runId || this.current.screen !== 'join') return;
-    // the teacher's key isn't taken from the file: the announcement kept with it is checked as a new one would be
-    // — the author's licence, the teacher's signature, from that address. An installed ExamMode comes back only
-    // to a licensed teacher's exam
-    const again = was.heard ? listed(was.heard, this.options.trust ?? ANYONE, was.exam.host, this.now()) : undefined;
-    if (!again && !(this.options.trust ?? ANYONE).allowUnsigned) return;
-    was.exam.teacherKey = again?.teacherKey;
-    this.typed = [was.exam];
+    const was = this.current.screen === 'join' ? await this.memory.recall(runId) : undefined;
+    if (!was || this.current.screen !== 'join') return;
+    this.exams.comeBackTo(was.exam);
     this.listed();
     this.set({ picked: runId, names: [was.student] });
     await this.join(was.student.id, was.code);
-  }
-
-  /** What `resume` needs, kept while this computer is in an exam. */
-  private async remember(exam: FoundExam, student: Name, code: string): Promise<void> {
-    const file = this.options.remember;
-    if (!file) return;
-    await mkdir(dirname(file), { recursive: true }).catch(() => undefined);
-    const heard = this.heard.get(exam.runId);
-    await writeFile(file, JSON.stringify({ exam, student, code, ...(heard ? { heard } : {}) } satisfies Remembered)).catch(() => undefined);
   }
 
   async join(studentId: string, code: string): Promise<void> {
@@ -186,11 +150,14 @@ export class StudentFlow {
     this.leaveSession();
     this.set({ joining: true, joinError: undefined });
     const session = new Session({
-      host: exam.host, port: exam.port, teacherKey: exam.teacherKey, runId: exam.runId, studentId, code, pc: this.options.pc, instanceId: randomUUID(), bootId: this.options.bootId,
-      now: this.now, ...this.options.timing,
+      host: exam.host, port: exam.port, teacherKey: exam.teacherKey, runId: exam.runId, studentId, code, pc: this.options.pc, instanceId: crypto.randomUUID(), bootId: this.options.bootId,
+      now: this.now, connect: this.ports.connect, signatures: this.ports.signatures, ...this.options.timing,
     });
-    const folder = join(this.options.examRoot, folderName(`${exam.title} ${exam.runId.slice(0, 8)}`), folderName(student.name));
-    const work = new StudentExam(session, { folder, backupMs: this.options.timing?.backupMs, retryMs: this.options.timing?.retryMs, graceMs: this.options.timing?.graceMs, closeApps: async () => this.options.lockdown?.closeApps() });
+    const work = new StudentExam(session, {
+      files: this.ports.examFolder(folderName(`${exam.title} ${exam.runId.slice(0, 8)}`), folderName(student.name)),
+      laptop: this.ports.laptop, signatures: this.ports.signatures, closeApps: async () => this.lockdown?.closeApps(),
+      backupMs: this.options.timing?.backupMs, retryMs: this.options.timing?.retryMs, graceMs: this.options.timing?.graceMs,
+    });
     this.session = session;
     this.exam = work;
     this.byItself = false;
@@ -208,7 +175,7 @@ export class StudentFlow {
 
     this.found = exam;
     const reply = await session.join();
-    if (reply === 'joined') await this.remember(exam, student, code);
+    if (reply === 'joined') await this.memory.remember(exam, student, code, this.exams.announcement(exam.runId));
     if (session !== this.session) return;
     if (reply !== 'joined' && reply !== 'left') return this.backToJoin(reply);
     // `left`: refused, and the teacher was told; the join waits for Let back in or Keep out (10)
@@ -227,7 +194,7 @@ export class StudentFlow {
    *  follows. */
   async checkAgain(): Promise<void> {
     const { session } = this;
-    const lockdown = this.options.lockdown;
+    const lockdown = this.lockdown;
     if (!session || !lockdown || this.current.screen !== 'checks' || this.current.checks?.locking) return;
     const checked = await lockdown.check();
     if (session !== this.session || this.current.screen !== 'checks') return;
@@ -259,7 +226,7 @@ export class StudentFlow {
   }
 
   private async lockNow(session: Session): Promise<string | undefined> {
-    const lockdown = this.options.lockdown;
+    const lockdown = this.lockdown;
     const found = this.found;
     const folder = this.exam?.files.folder;
     if (!lockdown || !found || !session.token || !folder) return 'This computer can\'t be locked.';
@@ -289,7 +256,7 @@ export class StudentFlow {
     }).catch((error: unknown) => String(error));
     if (!wrong && session === this.session) this.set({ locked: true });
     // (the exam was left while the computer was being locked: put it back)
-    if (!wrong && session !== this.session) this.putBack();
+    if (!wrong && session !== this.session) this.putBack.start();
     return wrong;
   }
 
@@ -297,7 +264,7 @@ export class StudentFlow {
    *  the front if it is open (F-11). One that isn't on this computer says so, and the teacher's log gets a note. */
   async openApp(id: string): Promise<void> {
     const { session, exam } = this;
-    const lockdown = this.options.lockdown;
+    const lockdown = this.lockdown;
     const app = this.current.apps.find((a) => a.id === id);
     if (!session || !exam || !lockdown || !app || this.current.screen !== 'exam') return;
     await exam.begin();
@@ -347,7 +314,7 @@ export class StudentFlow {
   /** Close on *You can't join this exam again* (10): stop asking. */
   giveUp(): void {
     if (this.current.screen !== 'cantJoin') return;
-    this.forget();
+    this.memory.forget();
     this.leaveSession();
     this.current = { ...this.fresh(), found: this.current.found };
     this.tell();
@@ -365,37 +332,24 @@ export class StudentFlow {
     if (this.current.screen !== 'handedIn') return;
     // an Exam folder that Windows still held at the hand-in is removed now
     void this.exam?.removeFolder();
-    this.forget();
+    this.memory.forget();
     this.leaveSession();
     this.current = { ...this.fresh(), found: this.current.found };
     this.tell();
   }
 
   async stop(): Promise<void> {
-    clearTimeout(this.unlocking);
+    this.putBack.stop();
     this.leaveSession();
-    await this.discovery?.stop();
+    await this.exams.stop();
   }
 
   // ── inside ────────────────────────────────────────────────────────────────────────────────────────────────────
 
-  /** The exam is over for this computer: there is nothing to come back to. */
-  private forget(): void {
-    if (this.options.remember) void rm(this.options.remember, { force: true }).catch(() => undefined);
-  }
-
-  /** The computer goes back to how it was (F-21). If it can't — all of it, or yet — the student is told to tell
-   *  the teacher, it is written in the log, and it is tried again: a lab computer isn't left locked in silence. */
-  private putBack(tries = 0): void {
-    const lockdown = this.options.lockdown;
-    if (!lockdown) return;
-    void lockdown.unlock().catch((error: unknown) => String(error)).then((wrong) => {
-      if (!wrong) return void (this.current.stillLocked !== undefined && this.set({ stillLocked: undefined }));
-      this.options.log?.('unlock', wrong);
-      this.set({ stillLocked: wrong });
-      // (not while this computer is in an exam again: that lock is the new exam's)
-      if (tries < UNLOCK_TRIES) this.unlocking = setTimeout(() => !this.current.locked && this.putBack(tries + 1), this.options.timing?.retryMs ?? UNLOCK_RETRY_MS);
-    });
+  /** The computer was put back, or not: what the screens say. */
+  private unlockSaid(wrong: string | undefined): void {
+    if (wrong) this.options.log?.('unlock', wrong);
+    if (this.current.stillLocked !== wrong) this.set({ stillLocked: wrong });
   }
 
   private fresh(): StudentState {
@@ -413,33 +367,10 @@ export class StudentFlow {
 
   /** What is open on the network, and what a typed-in name found. An exam that is gone is no longer chosen. */
   private listed(): void {
-    const announced = this.discovery?.found() ?? [];
-    for (const a of announced) this.keepHeard(a);
-    const heard = announced.map(toFound);
-    const found = [...heard, ...this.typed.filter((t) => !heard.some((h) => h.runId === t.runId))];
+    const found = this.exams.all();
     const gone = this.current.screen === 'join' && this.current.picked !== undefined && !found.some((f) => f.runId === this.current.picked);
     this.set(gone ? { found, picked: undefined, names: [] } : { found });
-    this.tellInstalled(found);
-  }
-
-  /** Each teacher's laptop is told once what this computer has installed (F-31a); again, if it didn't get there. */
-  private tellInstalled(exams: FoundExam[]): void {
-    const read = this.options.installed;
-    if (!read) return;
-    for (const { host, port } of exams) {
-      const teacher = urlOf({ host, port }, 'inventory');
-      if (this.toldInstalled.has(teacher)) continue;
-      this.toldInstalled.add(teacher);
-      this.installed ??= read().catch(() => undefined);
-      void this.installed.then(async (installed) => {
-        if (!installed) return;
-        const res = await fetch(teacher, {
-          method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(5000),
-          body: JSON.stringify({ v: PROTOCOL_VERSION, pc: this.options.pc, ...installed }),
-        });
-        if (res.status >= 500) this.toldInstalled.delete(teacher);
-      }).catch(() => void this.toldInstalled.delete(teacher));
-    }
+    for (const exam of found) this.installed.tell(exam);
   }
 
   /** The session's state, as a screen. */
@@ -448,7 +379,7 @@ export class StudentFlow {
     switch (session.state) {
       case 'checking': {
         // (also when the teacher's laptop took this student back as a new arrival after a long gap in the lobby)
-        const lockdown = this.options.lockdown;
+        const lockdown = this.lockdown;
         if (!lockdown) {
           // nothing to lock this computer with: the exam runs unlocked
           session.checks([]);
@@ -467,7 +398,7 @@ export class StudentFlow {
       case 'ready': return this.set({ screen: 'waiting', contact: true, lostAt: undefined });
       // also after Let back in: the exam opens here by itself (F-18) — and the computer locks again first
       case 'inExam':
-        if (this.options.lockdown && !this.current.locked && !this.relocking) {
+        if (this.lockdown && !this.current.locked && !this.relocking) {
           this.relocking = true;
           void this.lockNow(session).then((wrong) => {
             this.relocking = false;
@@ -502,7 +433,7 @@ export class StudentFlow {
     exam?.stop();
     session?.close();
     // the exam is over on this computer, however it ended: it goes back to how it was (F-21)
-    if (this.current.locked) this.putBack();
+    if (this.current.locked) this.putBack.start();
     this.current = { ...this.current, locked: false, closed: undefined, apps: [], appMissing: undefined };
   }
 }

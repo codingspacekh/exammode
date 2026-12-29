@@ -8,6 +8,8 @@ import { app, safeStorage } from 'electron';
 import { trustOf } from '@domain/trust/author';
 import type { Trust } from '@domain/trust/licence';
 import { PLAIN, TeacherLicence, type Vault } from '@application/licence/licence';
+import { licenceKeys } from '@infrastructure/crypto/licence';
+import { licenceFiles } from '@infrastructure/fs/licence-files';
 import { devEnv } from './env';
 
 export function trust(env: NodeJS.ProcessEnv = devEnv()): Trust {
@@ -26,5 +28,5 @@ const keychain: Vault = {
 export function teacherLicence(env: NodeJS.ProcessEnv = devEnv()): TeacherLicence {
   // (a test's own settings folder isn't worth the keychain asking for a password)
   const vault = !app.isPackaged && env.EXAMMODE_USER_DATA ? PLAIN : keychain;
-  return new TeacherLicence(app.getPath('userData'), trust(env), vault);
+  return new TeacherLicence(licenceFiles(app.getPath('userData')), licenceKeys, trust(env), vault);
 }

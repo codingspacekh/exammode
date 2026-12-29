@@ -1,20 +1,18 @@
 /**
  * The Exam folder on a lab computer (architecture §2.9): what is in it, what changed since the last backup (F-22),
- * what goes in the hand-in (F-16), and sending files to the teacher's laptop. Which files changed and which are
- * handed in is decided by src/domain/files; this reads the disk and talks to the network.
+ * and what goes in the hand-in (F-16). Which files changed and which are handed in is decided by src/domain/files;
+ * this reads the disk.
  */
 import { createHash } from 'node:crypto';
 import { hashFile } from './files';
-import { openAsBlob } from 'node:fs';
 import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { changed, nextSnapshot, toHash, type FileStat, type HashedFile, type Snapshot } from '@domain/files/changes';
 import { handInList } from '@domain/files/handIn';
 import { isSafeName, isWorkFile } from '@domain/files/names';
-import { MAX_FILE_BYTES, PROTOCOL_VERSION, type FileMeta, type Upload } from '@contracts/network/messages';
-import { errorOf, pathOf as routePath, type HttpError } from '@contracts/network/http';
-
-export { hashFile };
+import { MAX_FILE_BYTES, type FileMeta } from '@contracts/network/messages';
+import type { ExamFolder } from '@application/ports/exam-folder';
+import type { FetchGiven } from '@application/ports/teacher-laptop';
 
 const pathOf = (folder: string, name: string): string => join(folder, ...name.split('/'));
 
@@ -34,52 +32,9 @@ export async function listFiles(folder: string): Promise<FileStat[]> {
   return files.sort((a, b) => (a.name < b.name ? -1 : 1));
 }
 
-
 const meta = ({ name, bytes, sha256 }: HashedFile): FileMeta => ({ name, bytes, sha256 });
 
-/** The teacher's laptop's answer: its body (checked by the caller), or the error it named. */
-export type Sent = { ok: true; body: unknown } | { ok: false; status: number; error?: HttpError };
-
-/** Sends files to the teacher's laptop: who and what first, then each file (the server's POST /upload). */
-export async function sendFiles(base: string, upload: Upload, folder: string, send: typeof fetch = fetch, /** the listed files that go with it: all of them, unless the teacher's laptop has some already */ attach: FileMeta[] = upload.files): Promise<Sent> {
-  const form = new FormData();
-  form.set('meta', JSON.stringify(upload));
-  const going = new Set(attach.map((f) => f.name));
-  let bytes = 0;
-  for (const [i, file] of upload.files.entries()) {
-    if (!going.has(file.name)) continue;
-    form.set(`f${i}`, await openAsBlob(pathOf(folder, file.name)), 'file');
-    bytes += file.bytes;
-  }
-  // a laptop that takes the connection and then says nothing doesn't hold the hand-in up for minutes: a minute,
-  // and what a slow network (1 MB a second) needs for these files
-  const res = await send(`${base}${routePath('upload')}`, { method: 'POST', body: form, signal: AbortSignal.timeout(60_000 + Math.ceil(bytes / 1000)) });
-  if (res.ok) return { ok: true, body: await res.json() };
-  return { ok: false, status: res.status, error: errorOf(res.status, await res.json().catch(() => undefined)) };
-}
-
-/** How much goes in one request: a folder of thousands of files goes up in parts. */
-export const BATCH_FILES = 200;
-export const BATCH_BYTES = 64 * 1024 * 1024;
-
-/** The files in parts, each small enough for one request (a file bigger than a part is a part by itself). */
-export function batches(files: FileMeta[], maxFiles = BATCH_FILES, maxBytes = BATCH_BYTES): FileMeta[][] {
-  const parts: FileMeta[][] = [];
-  let bytes = 0;
-  for (const file of files) {
-    const part = parts.at(-1);
-    if (!part || part.length >= maxFiles || bytes + file.bytes > maxBytes) {
-      parts.push([file]);
-      bytes = file.bytes;
-    } else {
-      part.push(file);
-      bytes += file.bytes;
-    }
-  }
-  return parts;
-}
-
-export class ExamFiles {
+export class ExamFiles implements ExamFolder {
   /** what the teacher's laptop has: the files as they were at the last backup */
   private snapshot: Snapshot = {};
 
@@ -98,7 +53,7 @@ export class ExamFiles {
   /** Puts the teacher's files in the Exam folder (F-33): each is fetched once, checked by its SHA-256, and never
    *  written over a file that is already there — a student who was let back in keeps their own copy. A given
    *  file left as it was isn't backed up or handed in. Answers how many are still to fetch. */
-  async give(files: FileMeta[], fetchOne: (name: string) => Promise<Response>): Promise<number> {
+  async give(files: FileMeta[], fetchOne: FetchGiven): Promise<number> {
     this.given = files;
     for (const f of files) this.snapshot[f.name] ??= { name: f.name, bytes: -1, modified: -1, sha256: f.sha256 };
     for (const f of files) {
@@ -109,13 +64,8 @@ export class ExamFiles {
         continue;
       }
       try {
-        const res = await fetchOne(f.name);
-        if (!res.ok) continue;
-        // (no more is read than the file is said to be: a computer in between can't fill this one's memory)
-        if (Number(res.headers.get('content-length') ?? f.bytes) !== f.bytes) continue;
-        const data = Buffer.from(await res.arrayBuffer());
-        if (data.length !== f.bytes) continue;
-        if (createHash('sha256').update(data).digest('hex') !== f.sha256) continue;
+        const data = await fetchOne(f);
+        if (data?.length !== f.bytes || createHash('sha256').update(data).digest('hex') !== f.sha256) continue;
         await writeFile(to, data, { flag: 'wx' });
         this.fetched.add(f.name);
       } catch {
@@ -190,5 +140,3 @@ export class ExamFiles {
     return rm(this.folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }
-
-export const uploadOf = (token: string, kind: Upload['kind'], files: FileMeta[]): Upload => ({ v: PROTOCOL_VERSION, token, kind, files });

@@ -4,8 +4,13 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { builtin } from '@domain/profiles/builtin';
 import { customApp } from '@domain/profiles/match';
-import { findExe, launch, type LauncherIo } from '@application/student/launcher';
+import { launch as start, type Folders } from '@application/student/launcher';
+import { findExe, type LauncherIo } from '@domain/profiles/find';
+import type { AppProfile } from '@domain/profiles/schema';
+import { appSettings } from '@infrastructure/fs/app-settings';
 import { tempFolder } from './helpers';
+
+const launch = (profile: AppProfile, folders: Folders, io: LauncherIo) => start(profile, folders, io, appSettings);
 
 /** A lab computer's disk, as far as the launcher looks at it. */
 function computer(files: string[], home = 'C:\\Users\\Student') {

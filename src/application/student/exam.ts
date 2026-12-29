@@ -4,17 +4,20 @@
  * button, at time up (F-17), or when the teacher ends the exam (F-41).
  */
 import { receiptCode } from '@domain/files/receipt';
-import { fromTeacher, type FileMeta, type FromTeacher } from '@contracts/network/messages';
-import { checkUpload } from '@infrastructure/crypto/signed';
-import { ExamFiles, batches, sendFiles, uploadOf } from '@infrastructure/fs/exam-folder';
+import { batches } from '@domain/files/batches';
+import { fromTeacher, uploadOf, type FileMeta, type FromTeacher } from '@contracts/network/messages';
+import type { HttpError } from '@contracts/network/http';
+import type { ExamFolder } from '../ports/exam-folder';
+import type { TeacherLaptop } from '../ports/teacher-laptop';
+import type { TeacherSignatures } from '../ports/trust';
 import type { Session } from './session';
-import { TOKEN_HEADER, pathOf, type HttpError } from '@contracts/network/http';
 
 export type Receipt = Extract<FromTeacher, { type: 'receipt' }>;
 
 export interface ExamOptions {
-  /** the Exam folder */
-  folder: string;
+  files: ExamFolder;
+  laptop: Pick<TeacherLaptop, 'given' | 'send'>;
+  signatures: Pick<TeacherSignatures, 'checkUpload'>;
   backupMs?: number;
   retryMs?: number;
   /** the longest wait between two tries of the hand-in */
@@ -22,8 +25,6 @@ export interface ExamOptions {
   graceMs?: number;
   /** closes the exam's apps: one that is open in the Exam folder keeps Windows from removing it */
   closeApps?: () => Promise<void>;
-  /** sends the files; a test can stand in for the network here */
-  send?: typeof fetch;
 }
 
 export type ExamEvent = { type: 'backedUp'; files: number } | { type: 'handedIn'; receipt: Receipt } | { type: 'handInRefused' };
@@ -33,11 +34,11 @@ export const BACKUP_MS = 120_000;
 export const GRACE_MS = 5000;
 
 export class StudentExam {
-  readonly files: ExamFiles;
+  readonly files: ExamFolder;
   receipt?: Receipt;
   private begun?: Promise<void>;
-  private timer?: NodeJS.Timeout;
-  private grace?: NodeJS.Timeout;
+  private timer?: ReturnType<typeof setTimeout>;
+  private grace?: ReturnType<typeof setTimeout>;
   private handingIn?: Promise<Receipt | undefined>;
   private busy: Promise<unknown> = Promise.resolve();
   private over = false;
@@ -45,7 +46,7 @@ export class StudentExam {
   private readonly listeners = new Set<(e: ExamEvent) => void>();
 
   constructor(readonly session: Session, private readonly options: ExamOptions) {
-    this.files = new ExamFiles(options.folder);
+    this.files = options.files;
     session.on((e) => {
       if (e.type === 'state' && e.state === 'inExam') void this.begin().catch(() => undefined);
       if (e.type === 'end') void this.handIn();
@@ -73,10 +74,9 @@ export class StudentExam {
 
   /** The teacher's files into the Exam folder (F-33). What couldn't be fetched now is tried again later. */
   private async fetchGiven(): Promise<void> {
-    const { token, exam, base, seat } = this.session;
+    const { token, exam, at, seat } = this.session;
     if (!token || !exam?.files?.length) return;
-    const send = this.options.send ?? fetch;
-    await this.files.give(exam.files, (name) => send(`${base}${pathOf('given', { run: seat.runId, name })}`, { headers: { [TOKEN_HEADER]: token } }));
+    await this.files.give(exam.files, (file) => this.options.laptop.given(at, seat.runId, token, file));
   }
 
   /** Sends the files that changed since the last backup. Answers how many went; -1 if the teacher's laptop
@@ -203,11 +203,11 @@ export class StudentExam {
    *  files (F-44). Anyone else's "got them" is as good as no answer. */
   private believed(body: unknown, token: string, kind: 'backup' | 'handIn', files: Receipt['files']): boolean {
     const key = this.session.teacherKey;
-    return key === undefined || checkUpload((body as { sig?: unknown } | null)?.sig, token, kind, files, key);
+    return key === undefined || this.options.signatures.checkUpload((body as { sig?: unknown } | null)?.sig, token, kind, files, key);
   }
 
   private async send(kind: 'backup' | 'handIn', token: string, files: FileMeta[], attach: FileMeta[] = files) {
-    return sendFiles(this.session.base, uploadOf(token, kind, files), this.files.folder, this.options.send, attach).catch(() => undefined);
+    return this.options.laptop.send(this.session.at, uploadOf(token, kind, files), this.files.folder, attach).catch(() => undefined);
   }
 
   /** A backup and the hand-in never read the folder at the same time. */

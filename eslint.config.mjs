@@ -39,15 +39,9 @@ export const renderer = restrict(no(['electron', 'koffi', ...nodeBuiltins], REND
 /** Files that still break the layers: they do I/O themselves or reach a use case from an adapter. The refactor's
  *  phase 3 moves their I/O behind ports (src/application/ports) and takes each one off this list. Never add to it. */
 export const NOT_YET_LAYERED = [
-  'src/application/licence/licence.ts',
-  'src/application/student/exam.ts',
-  'src/application/student/flow.ts',
-  'src/application/student/launcher.ts',
-  'src/application/student/session.ts',
   'src/application/teacher/classroom.ts',
   'src/application/teacher/desk.ts',
   'src/infrastructure/network/server.ts',
-  'src/infrastructure/windows/lockdown.ts',
 ];
 
 export const controls = {

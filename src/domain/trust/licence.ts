@@ -62,6 +62,9 @@ export interface Trust {
   allowUnsigned?: boolean;
 }
 
+/** A development build's trust: any teacher, licensed or not. */
+export const ANYONE: Trust = { authorKeys: [], allowUnsigned: true };
+
 export type LicenceCheck =
   | { ok: true; licence: Licence }
   | { ok: false; why: 'invalid' | 'notFromAuthor' | 'withdrawn' | 'otherComputer' };

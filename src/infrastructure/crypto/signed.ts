@@ -8,12 +8,12 @@
  *   the answer to a backup or a hand-in — bound to the student's token and to exactly the files that were sent.
  */
 import type { Beacon, FileMeta } from '@contracts/network/messages';
-import type { Licence, Trust } from '@domain/trust/licence';
+import type { Trust } from '@domain/trust/licence';
+import type { Identity, TeacherSignatures } from '@application/ports/trust';
 import { fingerprint, sign, verify } from './keys';
 import { checkLicence } from './licence';
 
-/** A licensed teacher's laptop: its licence and the private half of its key. */
-export interface Identity { licence: Licence; privateKey: string }
+export type { Identity };
 
 /** The announcement, signed: the licence goes with it. */
 export function signBeacon(b: Beacon, id: Identity): Beacon {
@@ -32,15 +32,6 @@ export function teacherOf(b: Beacon, trust: Trust, from?: string): string | null
   // sent on by another computer: the signature is right, the sender isn't the teacher's laptop
   if (from !== undefined && !(b.addresses ?? []).includes(from.replace(/^::ffff:/, ''))) return undefined;
   return checked.licence.key;
-}
-
-/** What a connection's signatures are bound to: the student's own random word, and exactly what was asked with
- *  it — so an answer made for one join can't be handed to another student, or to another computer. */
-export function connectionOf(message: object): string | undefined {
-  const asking = message as { type?: unknown; nonce?: unknown; runId?: unknown; studentId?: unknown; pc?: unknown; instanceId?: unknown };
-  if (typeof asking.nonce !== 'string' || (asking.type !== 'join' && asking.type !== 'resume')) return undefined;
-  const parts = asking.type === 'join' ? [asking.runId, asking.studentId, asking.pc, asking.instanceId] : [asking.instanceId];
-  return parts.every((p) => typeof p === 'string') ? JSON.stringify([asking.nonce, asking.type, ...parts]) : undefined;
 }
 
 /** A message to a student, signed for this connection and counted. */
@@ -67,3 +58,6 @@ export function signUpload(token: string, kind: 'backup' | 'handIn', files: File
 export function checkUpload(sig: unknown, token: string, kind: 'backup' | 'handIn', files: FileMeta[], key: string): boolean {
   return typeof sig === 'string' && verify('upload', { token, kind, files }, sig, key);
 }
+
+/** What a lab computer checks (application/ports/trust). */
+export const signatures: TeacherSignatures = { teacherOf, checkMessage, checkUpload };

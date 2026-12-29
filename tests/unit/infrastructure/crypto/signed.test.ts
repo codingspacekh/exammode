@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { PROTOCOL_VERSION, beacon, type Beacon } from '@contracts/network/messages';
 import { fingerprint, newKeyPair } from '@infrastructure/crypto/keys';
 import { issue } from '@infrastructure/crypto/licence';
-import { checkMessage, checkUpload, connectionOf, signBeacon, signMessage, signUpload, teacherOf, type Identity } from '@infrastructure/crypto/signed';
+import { connectionOf } from '@contracts/network/connection';
+import { checkMessage, checkUpload, signBeacon, signMessage, signUpload, teacherOf, type Identity } from '@infrastructure/crypto/signed';
 
 const author = newKeyPair();
 const trust = { authorKeys: [author.publicKey] };

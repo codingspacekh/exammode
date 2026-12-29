@@ -12,8 +12,9 @@ import { networkInterfaces } from 'node:os';
 import busboy from 'busboy';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { MAX_FILE_BYTES, MAX_FILES, PROTOCOL_VERSION, inventory, parseFromStudent, stopped, updateReply, upload, type Beacon, type FromTeacher, type Inventory, type Upload } from '@contracts/network/messages';
+import { connectionOf } from '@contracts/network/connection';
 import { ERRORS, PORTS, TOKEN_HEADER, WS_PATH, matchRoute, type HttpError } from '@contracts/network/http';
-import { connectionOf, signBeacon, signMessage, signUpload, type Identity } from '../crypto/signed';
+import { signBeacon, signMessage, signUpload, type Identity } from '../crypto/signed';
 import type { Classroom, Link } from '@application/teacher/classroom';
 import { discard, incomingFolder, newIncoming, receive, type Received } from '../fs/hand-ins';
 

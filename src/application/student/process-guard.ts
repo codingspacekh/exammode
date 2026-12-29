@@ -5,18 +5,9 @@
  */
 import { appName } from '@domain/lockdown/checks';
 import { ancestorsOf, decide, type Decision, type GuardContext } from '@domain/guard/decide';
-import type { ProcInfo } from '@domain/profiles/match';
+import type { Proc, Procs } from '../ports/lab-computer';
 
-export type Proc = ProcInfo & { titles: string[] };
-
-/** The computer's processes, as the loop needs them (src/infrastructure/windows/processes.ts; a fake in the tests). */
-export interface Procs {
-  /** every process. `withFacts`: with who made each program, which costs a second for a program not seen before */
-  list(withFacts: boolean): Promise<Proc[]>;
-  /** is who made this program known already? */
-  known(image: string): boolean;
-  terminate(pid: number): Promise<boolean>;
-}
+export type { Proc, Procs };
 
 export interface Closed { name: string; kind: 'app' | 'remote' | 'browser'; pid: number; at: number }
 export type Context = Omit<GuardContext, 'ancestors'>;
@@ -26,7 +17,7 @@ export const SWEEP_MS = 500;
 export const FAILED_LOOKS = 6;
 
 export class ProcessGuard {
-  private timer?: NodeJS.Timeout;
+  private timer?: ReturnType<typeof setInterval>;
   private sweeping = false;
   private readonly closed = new Set<number>();
   private failures = 0;

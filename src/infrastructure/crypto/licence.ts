@@ -3,7 +3,8 @@
  * `src/domain/trust/licence.ts`.
  */
 import { licence, type Licence, type LicenceCheck, type Request, type Trust } from '@domain/trust/licence';
-import { sign, verify } from './keys';
+import type { LicenceKeys } from '@application/ports/trust';
+import { newKeyPair, publicOf, sign, verify } from './keys';
 
 /** The author signs: this teacher, this key. */
 export function issue(r: Pick<Request, 'name' | 'school' | 'key'>, id: string, at: number, authorKey: string): Licence {
@@ -21,3 +22,6 @@ export function checkLicence(raw: unknown, trust: Trust, forKey?: string): Licen
   if (forKey !== undefined && forKey !== body.key) return { ok: false, why: 'otherComputer' };
   return { ok: true, licence: parsed.data };
 }
+
+/** What the teacher's own laptop needs (application/ports/trust). */
+export const licenceKeys: LicenceKeys = { newKeyPair, publicOf, checkLicence };

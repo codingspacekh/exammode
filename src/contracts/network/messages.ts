@@ -104,6 +104,7 @@ export type Inventory = z.infer<typeof inventory>;
 /** What comes with the files of a backup or a hand-in (HTTP, multipart). */
 export const upload = z.object({ v, token: id, kind: z.enum(['backup', 'handIn']), files: z.array(fileMeta).max(MAX_LISTED) });
 export type Upload = z.infer<typeof upload>;
+export const uploadOf = (token: string, kind: Upload['kind'], files: FileMeta[]): Upload => ({ v: PROTOCOL_VERSION, token, kind, files });
 
 export type Parsed<T> = { ok: true; msg: T } | { ok: false; reason: 'older' | 'newer' | 'invalid' };
 

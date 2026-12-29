@@ -4,15 +4,19 @@ import { describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { receiptCode } from '@domain/files/receipt';
 import { SimClassroom, type SimOptions } from '../../scripts/class/sim';
-import { Discovery, examsAt, namesOf } from '@infrastructure/network/discovery';
+import { ANYONE } from '@domain/trust/licence';
+import { Discovery } from '@infrastructure/network/discovery';
+import { HttpTeacherLaptop } from '@infrastructure/network/teacher-laptop';
 import { BACKUP_MS } from '@application/student/exam';
-import { sendFiles, uploadOf } from '@infrastructure/fs/exam-folder';
-import { Session, type SessionEvent } from '@application/student/session';
+import { uploadOf } from '@contracts/network/messages';
+import type { SessionEvent } from '@application/student/session';
 import { broadcastAddresses } from '@infrastructure/network/beacon';
 import { EARLIER } from '@application/teacher/classroom';
+import { studentSession } from '../../src/main/compose/student';
 import { later } from './helpers';
 
 const v = 1;
+const laptop = new HttpTeacherLaptop();
 const SEC = 1000;
 
 /** A classroom on this computer, with time 20 times as fast: the 10 s of no contact take half a second. */
@@ -84,18 +88,18 @@ describe('F-01 finding exams on the classroom network', () => {
 
   it('with the teacher\'s computer name typed in, its exams are listed without the beacon (R3)', async () => {
     const sim = await classroom();
-    expect(await examsAt('127.0.0.1', sim.server.port)).toMatchObject([{ runId: sim.room.id, host: '127.0.0.1', port: sim.server.port }]);
-    expect(await examsAt('127.0.0.1', 9)).toEqual([]);
-    expect(await examsAt('127.0.0.1', sim.server.port, Date.now, async () => Response.json({ not: 'a list' }))).toEqual([]);
+    expect(await laptop.examsAt('127.0.0.1', sim.server.port, ANYONE, Date.now)).toMatchObject([{ runId: sim.room.id, host: '127.0.0.1', port: sim.server.port }]);
+    expect(await laptop.examsAt('127.0.0.1', 9, ANYONE, Date.now)).toEqual([]);
+    expect(await new HttpTeacherLaptop(async () => Response.json({ not: 'a list' })).examsAt('127.0.0.1', sim.server.port, ANYONE, Date.now)).toEqual([]);
   });
 
   it('F-02 the class list of an exam is there to pick a name from, until the exam has ended', async () => {
     const sim = await classroom({ students: ['Sokha Chan', 'Dara Kim'] });
     const exam = { host: '127.0.0.1', port: sim.server.port, runId: sim.room.id };
-    expect((await namesOf(exam)).map((s) => s.name)).toEqual(['Dara Kim', 'Sokha Chan']);
-    expect(await namesOf({ ...exam, runId: 'no-such-run' })).toEqual([]);
+    expect((await laptop.namesOf(exam)).map((s) => s.name)).toEqual(['Dara Kim', 'Sokha Chan']);
+    expect(await laptop.namesOf({ ...exam, runId: 'no-such-run' })).toEqual([]);
     await sim.room.end();
-    expect(await namesOf(exam)).toEqual([]);
+    expect(await laptop.namesOf(exam)).toEqual([]);
   });
 });
 
@@ -196,7 +200,7 @@ describe('F-02 F-03 F-08 joining over the network', () => {
     }));
     await new Promise((r) => newer.once('listening', r));
     const port = (newer.address() as { port: number }).port;
-    const session = new Session({ host: '127.0.0.1', port, runId: 'r', studentId: 's', code: '4817', pc: 'PC-01', instanceId: 'i', bootId: 'b' });
+    const session = studentSession({ host: '127.0.0.1', port, runId: 'r', studentId: 's', code: '4817', pc: 'PC-01', instanceId: 'i', bootId: 'b' });
     expect(await session.join()).toBe('update');
     expect(session).toMatchObject({ state: 'refused', reason: 'update' });
   });
@@ -483,10 +487,11 @@ describe('F-16 F-17 F-22 files over the network', () => {
     await dara.write('Report.docx', 'good');
     await dara.exam!.backUp();
     const base = url(sim, '');
+    const at = { host: '127.0.0.1', port: sim.server.port };
     const token = dara.session!.token!;
     const good = { name: 'Report.docx', bytes: 4, sha256: '770e607624d689265ca6c44884d0807d9b054d23c473c106c72be9de08b7376c' };
     const status = async (files: typeof good[], t = token) => {
-      const sent = await sendFiles(base, uploadOf(t, 'backup', files), dara.folder);
+      const sent = await laptop.send(at, uploadOf(t, 'backup', files), dara.folder, files);
       return sent.ok ? 200 : sent.status;
     };
     expect(await status([good])).toBe(200);
@@ -515,7 +520,7 @@ describe('F-16 F-17 F-22 files over the network', () => {
     // before Start nothing is taken
     const lobby = await classroom();
     await lobby.student('Dara Kim').sit();
-    const early = await sendFiles(url(lobby, ''), uploadOf(lobby.student('Dara Kim').session!.token!, 'backup', [good]), dara.folder);
+    const early = await laptop.send({ ...at, port: lobby.server.port }, uploadOf(lobby.student('Dara Kim').session!.token!, 'backup', [good]), dara.folder, [good]);
     expect(early).toEqual({ ok: false, status: 409, error: 'refused' });
   });
 

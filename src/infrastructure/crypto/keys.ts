@@ -4,8 +4,7 @@
  * JSON — its keys in order — so both sides sign and check the same bytes whatever order a message was built in.
  */
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign as signBytes, verify as verifyBytes } from 'node:crypto';
-
-export interface KeyPair { publicKey: string; privateKey: string }
+import type { KeyPair } from '@application/ports/trust';
 
 export function newKeyPair(): KeyPair {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
