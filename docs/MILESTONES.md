@@ -6,6 +6,8 @@ How ExamMode is built, **in what order**, and **how each part is proven to work*
 - System design (processes, lockdown, protocol, profiles): [`02-architecture.md`](02-architecture.md)
 - UI prototype: [`../design/screens/index.html`](../design/screens/index.html) — approved 2026-11-10
 
+*Revision 15 (2026-12-30): **the refactor to clean architecture**, before the rest of M8 (the teacher: *"the folder structure should follow the clean code architecture"*). The folders are the layers, every way out of the rules is a port, and the security and scale findings of its reviews are fixed: `docs/acceptance/M8.md` §2, architecture revision 11. The paths in these documents are today's.*
+
 *Revision 14 (2026-11-15): **M8 began with a review of the whole code** (the teacher: *"at the same time when hardening, please review and refactor where it's needed ensure maintainability, security and scalability"*), before the installers. What it changed in the design is architecture §2.12a; one rule of §2.8 changed with it (M8.md §3, row 1).*
 
 *Revision 13 (2026-11-14): **M7 built** (the teacher: *"continue M7"*). MicroLab's licence tool and author key, which §2.12 meant to reuse, were designed there but never built: ExamMode's are the first. The teacher passcode was replaced by the system's keychain, and the request goes by email as text (M7.md §4).*
@@ -93,7 +95,7 @@ OUTER LOOP — acceptance test (slow, few)
         │
         ▼
   INNER LOOP — unit / integration tests (fast, many), red → green → refactor
-    • attempt: in the exam + Guard 'stopped' → left (stoppedSuddenly)            (src/lib/session)
+    • attempt: in the exam + Guard 'stopped' → left (stoppedSuddenly)            (src/domain/session)
     • attempt: left + join (new instanceId) → refused('left'), event 'asksBack'
     • attempt: left + letBackIn → the pending join accepted, event with minutes out
     • server: 'stopped' over HTTP is accepted only with that attempt's token     (integration)
@@ -106,7 +108,7 @@ OUTER LOOP — acceptance test (slow, few)
 
 | # | Rule |
 |---|---|
-| T1 | **No production code without a failing test first**, for `src/lib`, `src/main`, `src/guard` and `src/win`'s logic. |
+| T1 | **No production code without a failing test first**, for `src/domain`, `src/contracts`, `src/application`, and the logic in `src/infrastructure`. |
 | T2 | UI *behaviour* is test-driven (*Leave* stays disabled until the box is ticked). UI *looks* are checked against the prototype screen, not unit-tested. |
 | T3 | Write a short **test list** before starting a feature: behaviours, edge cases and requirement IDs. Tick them off one by one. |
 | T4 | **Every bug starts with a failing regression test** that reproduces it. |
@@ -120,7 +122,7 @@ OUTER LOOP — acceptance test (slow, few)
 ### 2.4 Worked example (F-20, a restart counts as leaving)
 
 ```ts
-// 1. RED — tests/unit/session/attempt.test.ts
+// 1. RED — tests/unit/domain/session/attempt.test.ts
 describe('F-20 stopped suddenly', () => {
   it('a join with a new instanceId while in the exam means ExamMode had stopped', () => {
     const a = attempt({ state: 'inExam', instanceId: 'i-1', bootId: 'b-1' });
@@ -135,7 +137,7 @@ describe('F-20 stopped suddenly', () => {
     expect(onResume(a, { instanceId: 'i-1', localLog: [] }, at('09:58')).attempt.state).toBe('inExam');
   });
 });
-// 2. GREEN — onJoin / onResume in src/lib/session/attempt.ts
+// 2. GREEN — onJoin / onResume in src/domain/session/attempt.ts
 // 3. REFACTOR — one transition table for every message; commit "M1 F-20: a restart counts as leaving"
 ```
 
@@ -143,13 +145,14 @@ describe('F-20 stopped suddenly', () => {
 
 | Layer | What is tested | Tools | How / target |
 |---|---|---|---|
-| `src/lib/session` | Attempt states, stop classification, time and extra time, late joiners | Vitest `unit` | Every row of §2.8 of the architecture is a test. **≥ 95 %** line + branch |
-| `src/lib/guard` | `decide()`, keys to swallow, lists | Vitest `unit` | Recorded process lists from real lab computers (`tests/fixtures/procs/*.json`): Office, VS Code with Python, a renamed exe, remote tools. ≥ 95 % |
-| `src/lib/lockdown` | The plan and the undo of every entry | Vitest `unit` | plan(exam) → entries; undo(apply(state)) = state. ≥ 95 % |
-| `src/lib/protocol`, `profiles`, `files`, `exam` | Schemas, versions, profile matching and arguments, changed files, receipts, CSV | Vitest `unit` | ≥ 90 % |
+| `src/domain/session` | Attempt states, stop classification, time and extra time, late joiners | Vitest `unit` | Every row of §2.8 of the architecture is a test. **≥ 95 %** line + branch |
+| `src/domain/guard` | `decide()`, keys to swallow, lists | Vitest `unit` | Recorded process lists from real lab computers (`tests/fixtures/procs/*.json`): Office, VS Code with Python, a renamed exe, remote tools. ≥ 95 % |
+| `src/domain/lockdown` | The plan and the undo of every entry | Vitest `unit` | plan(exam) → entries; undo(apply(state)) = state. ≥ 95 % |
+| `src/contracts/network`; `src/domain/profiles`, `files`, `exam` | Schemas, versions, profile matching and arguments, changed files, receipts, CSV | Vitest `unit` | ≥ 90 % |
 | Server ↔ client | Join, beats, gaps, leave, stopped, hand-in, backups, discovery | Vitest `integration` | The real teacher server and real student session clients on localhost; files in temp folders |
+| The lock's rules (`src/application/student/lab-lockdown.ts`) | What is asked of Windows and of the Guard, and when; the retries; the unlock | Vitest `unit` | A lab computer made of plain data |
 | Guard (logic) | The journal: write, undo, undo at boot, a half-written entry | Vitest `integration` | A fake system (registry, firewall, processes) on a temp folder |
-| `src/win` + Guard (real) | Windows, hooks, AppBar, processes, registry, firewall, Explorer | Vitest `windows` | **Only on Windows**: GitHub Actions' `windows-latest` (runs as admin, `npm run check:win`) and a lab computer at the gates. Every test leaves the machine as it found it |
+| `src/infrastructure/windows` + Guard (real) | Windows, hooks, AppBar, processes, registry, firewall, Explorer | Vitest `windows` | **Only on Windows**: GitHub Actions' `windows-latest` (runs as admin, `npm run check:win`) and a lab computer at the gates. Every test leaves the machine as it found it |
 | `src/renderer` | Behaviour of each screen | Vitest `component` + Testing Library | jsdom; the preload API faked |
 | Stories | Whole classroom stories | Vitest `acceptance` | The simulated classroom (`scripts/class`) against the real teacher side |
 | Whole app | A few key journeys | Playwright for Electron `e2e` | The built app; a teacher and two students on one machine (lockdown off), on the Mac and on CI; at the gates also a teacher on the Mac with students on a lab computer |
@@ -245,7 +248,7 @@ Each milestone lists: **goal · build order (TDD slices) · tests written first 
 **Build order**
 1. `git init`, branches `dev` / `main`; a **public** GitHub repository (Q15); electron-vite with main · preload · renderer bundles; React; Tailwind v4; `shadcn init` (new-york, neutral, Phosphor icons, `cssVariables`), themed with the prototype's tokens (as the gradebook's `globals.css`); a placeholder window titled **ExamMode**.
 2. Vitest projects `unit`, `integration`, `windows` (skipped off Windows), `acceptance`, `component`; coverage thresholds.
-3. ESLint boundary rules (§2.2 of the architecture): `src/lib/**` imports nothing from `electron`, Node built-ins, `koffi`, React or the DOM.
+3. ESLint boundary rules (§2.2 of the architecture): `src/domain/**` imports nothing from `electron`, Node built-ins, `koffi`, React or the DOM.
 4. Playwright for Electron with a smoke test; `npm run check:quick`, `npm run check`, `npm run check:win`, `npm run e2e`; the `pre-commit` hook; **CI on GitHub** (§4.3): `check` on macOS, `check:win` on Windows.
 5. **Spike** in `spikes/windows/` (not test-first, T10), on a Windows 10 computer and a Windows 11 computer, measuring:
    - a `WH_KEYBOARD_LL` hook in a koffi **worker thread** with its own message loop swallows the Windows key and Ctrl+Esc; it survives 30 minutes of typing and isn't dropped by Windows' hook timeout;
@@ -270,12 +273,12 @@ Each milestone lists: **goal · build order (TDD slices) · tests written first 
 **Goal:** everything that decides right and wrong, headless and fully tested: the student's states, the stop classification, `decide()`, the lockdown plan with its undo, the protocol, receipts.
 
 **Build order (slices)**
-1. `src/lib/session`: the attempt state machine; every row of the architecture's §2.8; time, extra time, late joiners, the clock offset.
-2. `src/lib/protocol`: zod schemas for every message; versions; a refusal for an old client.
-3. `src/lib/guard`: `decide()` with the five rules of the architecture's §2.5, using the recorded process lists; the system and always-close lists; the keys to swallow.
-4. `src/lib/lockdown`: plan(exam, profiles) → journal entries; undo of each entry kind; undo in reverse order; a half-written journal.
-5. `src/lib/files`: changed files (size + time, then hash); the receipt code; the hand-in list (made · changed · given and unchanged).
-6. `src/lib/profiles` (schema and matching only): match a recorded process to a profile; launch arguments with `{examFolder}`.
+1. `src/domain/session`: the attempt state machine; every row of the architecture's §2.8; time, extra time, late joiners, the clock offset.
+2. `src/contracts/network`: zod schemas for every message; versions; a refusal for an old client.
+3. `src/domain/guard`: `decide()` with the five rules of the architecture's §2.5, using the recorded process lists; the system and always-close lists; the keys to swallow.
+4. `src/domain/lockdown`: plan(exam, profiles) → journal entries; undo of each entry kind; undo in reverse order; a half-written journal.
+5. `src/domain/files`: changed files (size + time, then hash); the receipt code; the hand-in list (made · changed · given and unchanged).
+6. `src/domain/profiles` (schema and matching only): match a recorded process to a profile; launch arguments with `{examFolder}`.
 
 **Tests written first:** `F-20 a join with a new instanceId while in the exam means ExamMode had stopped` · `Q6 the same instanceId after a gap is not leaving` · `F-18 a join after leaving is refused and the teacher told` · `F-18 a stop before Start only takes the student off the list` · `F-12 a renamed cheat.exe doesn't match Word's profile` · `F-12 python.exe started by VS Code is allowed; chrome.exe started by VS Code is not` · `N-04 undo(apply(plan)) leaves every registry value as it was` · `F-16 the receipt is the same for the same files and different for one changed byte`.
 
@@ -291,7 +294,7 @@ Each milestone lists: **goal · build order (TDD slices) · tests written first 
 1. The teacher's **store** (SQLite + Drizzle): classes, exams, runs, attempts, events, hand-in files.
 2. The **server**: HTTP + WebSocket on :47800; `join` with code, name from the class and *name taken*; `beat`; the §2.8 rules from M1 wired to messages; `start`, `time`, `end`, `letBackIn`; the Guard's `stopped`.
 3. The **beacon** (UDP :47801) and the client's listener; the typed-in computer name as a fallback.
-4. The **session client** (student side, `src/main/student`): join, beats, reconnecting with the same `instanceId`, the local record of a gap.
+4. The **session client** (student side, `src/application/student`): join, beats, reconnecting with the same `instanceId`, the local record of a gap.
 5. **Files**: backups every 2 minutes; hand-in with SHA-256 checks and the receipt; a backup becoming the hand-in on leaving.
 6. **`npm run class`**: the simulated classroom (n students; scripted stories; random network drops).
 
@@ -427,11 +430,11 @@ Each milestone lists: **goal · build order (TDD slices) · tests written first 
 | Prototype | ✅ approved 2026-11-10 | — | 21 screens (*"all good"*) |
 | Requirements, architecture, milestones | ✅ agreed 2026-11-10 | — | every question answered; reviewed before M0 |
 | M0 Foundations + Windows spike | 🔨 in progress | | Steps 1–4 done; the spike passes all 9 probes on GitHub's Windows Server 2022 and 2025 (`docs/acceptance/M0.md`); **waiting: the 30-minute run on a Windows 10 and a Windows 11 lab computer** |
-| M1 The rules | 🔨 built; waiting for the teacher | | All six slices, test first: 206 unit tests, 100 % coverage of `src/lib` (`docs/acceptance/M1.md`); **waiting: the teacher reads the §2.8 table as tests** (M1.md §2, rows 9–16 need a yes or no) |
+| M1 The rules | 🔨 built; waiting for the teacher | | All six slices, test first: 206 unit tests, 100 % coverage of the rules (now `src/domain`, `src/contracts`) (`docs/acceptance/M1.md`); **waiting: the teacher reads the §2.8 table as tests** (M1.md §2, rows 9–16 need a yes or no) |
 | M2 The classroom network | 🔨 built; waiting for the teacher and the lab | | All six slices, test first: the six stories and 40 simulated students pass (`docs/acceptance/M2.md`); **waiting: a lab computer hears the beacon and joins (R3); the teacher's yes or no to M2.md §3** |
 | M3 Walking skeleton | 🔨 built; waiting for the teacher and the lab | | The first usable app, unlocked: screens 01, 03, 04, 07b, 09, 09b, 11 (minimal), 12, 13; e2e with a teacher and two students (`docs/acceptance/M3.md`); **waiting: the teacher's look at the screens and yes or no to M3.md §3; the 10-minute trial on lab computers** |
 | M4 Locking a lab computer | 🔨 built and proven on GitHub's Windows; waiting for a lab computer | | The Guard, the executors, the checks, the process guard, the keyboard hook, the kiosk and the bar: a real Windows computer is locked for an exam and put back, also after ExamMode is killed (`docs/acceptance/M4.md`). **Waiting: every way out tried by hand on a lab computer; the service and installer (M8)** |
 | M5 The apps | 🔨 built; proven on GitHub's Windows with a stand-in app; waiting for a lab computer with the apps | | The ten profiles, the launcher, the bar's apps, the apps closed before the Exam folder is removed, the inventory and 11b Add an app (`docs/acceptance/M5.md`). **Waiting: the app matrix — no profile has met its app yet; Office's own save before the hand-in isn't built; the teacher's yes or no to M5.md §5** |
 | M6 The teacher's whole exam | 🔨 built ahead of M4 and M5; waiting for the teacher | | 08, 10, 10b, 13b, Add time, 13 in full, the code full screen, 14 and the log, kept exams, classes, files to give; the 26-student story ends with screen 14's counts (`docs/acceptance/M6.md`). **Waiting: the teacher's look (two screens were never drawn), N-13, yes or no to M6.md §3.** The apps and the checks join these screens with M5 and M4 |
 | M7 Teacher licence & trust | 🔨 built; waiting for the author's key | | Licences, signed announcements, messages and receipts, the pinned teacher's key, *I'm a teacher…*, `npm run licence` (`docs/acceptance/M7.md`); the gate's journey passes in the e2e with a test's author. **Waiting: `npm run licence -- init` by the author, the request address, a real licence and an exam run with it; yes or no to M7.md §4** |
-| M8 Hardening & v1.0 | 🔨 the review is done; the installers aren't built | | Three reviews of the whole code (security, maintainability, performance): what was found, fixed and left is in `docs/acceptance/M8.md` — the Guard no longer takes orders from whoever says it is ExamMode; the teacher's laptop can't be stopped, flooded or filled from the network; a big Exam folder goes up in parts; 100 students are a 3 ms look. **Not built: the installers and the fuses, the release workflow, updates, the user guide. Waiting: yes or no to M8.md §3; the lab** |
+| M8 Hardening & v1.0 | 🔨 the review and the refactor are done; the installers aren't built | | Three reviews of the whole code (security, maintainability, performance): what was found, fixed and left is in `docs/acceptance/M8.md` — the Guard no longer takes orders from whoever says it is ExamMode; the teacher's laptop can't be stopped, flooded or filled from the network; a big Exam folder goes up in parts; 100 students are a 3 ms look. **Refactored to clean architecture** (2026-12-30). **Not built: the installers and the fuses, the release workflow, updates, the user guide. Waiting: yes or no to M8.md §3; the lab** |

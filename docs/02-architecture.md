@@ -1,8 +1,10 @@
 # 2. Architecture
 
+*Revision 11 (2026-12-30): clean architecture — **the folders are the layers**: `domain`, `contracts`, `application` (with its ports), `infrastructure`, and the programs that put them together (§2.2, §2.13, §2.15); every way out of the rules is a port. ExamMode asks Windows who answers on the Guard's port before it says anything, and a journal folder that isn't the system's isn't believed (§2.4); a lab computer tells what it has installed once a student has joined on it, with the student's token (§2.7, §2.10); the exported log is the whole log.*
+
 *Revision 10 (2026-11-14): M4, from what real Windows showed — **the exam bar holds the top of the screen through the work area**, as an AppBar needs Explorer and Explorer is stopped (D6, §2.4); **ExamMode talks to the Guard on 127.0.0.1:47802**, not a named pipe, and only who locked can unlock (§2.4); the firewall is switched on before outbound is blocked, read through PowerShell and changed through `netsh` (§2.4, §2.6); the process guard looks every half second and needs no window-event hook (§2.5); the keyboard hook is given its rules as data (§2.5); ExamMode remembers its exam in `exam.json` for `--resume` (§2.4). Details in [`acceptance/M4.md`](acceptance/M4.md) §3.*
 
-*Revision 9 (2026-11-14): M6 — `refused { left }` says when and how the student left, for screen 10; `joined` lists the files to give, which a lab computer fetches from `GET /runs/<run>/files/<name>` with its token (§2.7, §2.9); an exam's files are kept beside the database in `exam-files/<exam>/` (§2.11); class lists are read by `src/lib/exam/roster.ts` and the log is written by `src/lib/exam/log.ts`.*
+*Revision 9 (2026-11-14): M6 — `refused { left }` says when and how the student left, for screen 10; `joined` lists the files to give, which a lab computer fetches from `GET /runs/<run>/files/<name>` with its token (§2.7, §2.9); an exam's files are kept beside the database in `exam-files/<exam>/` (§2.11); class lists are read by `src/domain/exam/roster.ts` and the log is written by `src/domain/exam/log.ts`.*
 
 *Revision 8 (2026-11-14): M3 — the state behind the screens lives in the main process without Electron (`teacher/desk.ts`, `student/flow.ts`), and the windows are thin glue in `src/main/shell` (§2.13); `joined` tells a lab computer about the exam, and the beacon carries its length (§2.7); the exam browser's pages are views under ExamMode's own strip, and a blocked page is ExamMode's screen, not a web page (§2.6); `--teacher` until the licence (§2.14).*
 
@@ -45,9 +47,9 @@
 | # | Decision | Why |
 |---|---|---|
 | D1 | **One Electron app** for students and teachers; teacher mode is switched on by a licence (F-44) | One install, one build, one update feed |
-| D2 | **Every Windows call goes through one `WinApi` interface**: koffi in the app, a fake in tests | The rules are tested on any computer; only the thin adapter needs Windows (§2.13) |
+| D2 | **Every Windows call goes through a port** (`src/application/ports`: `lab-computer.ts`, `guard.ts`): koffi in the app, a fake in tests | The rules are tested on any computer; only the thin adapter needs Windows (§2.13) |
 | D3 | **A Windows service, ExamMode Guard**, does the admin-only jobs and **owns the journal**. It is its own program, `ExamModeGuard.exe` (TypeScript built as a Node single-executable application), run by WinSW | A normal app can't change the firewall or machine policies; the Guard still runs when ExamMode is killed (F-20, N-04) |
-| D4 | **The rules live in pure TypeScript** (`src/lib`): the student state machine, the process decision, the stop classification, the protocol | The parts that decide right and wrong are the most tested and depend on nothing |
+| D4 | **The rules live in pure TypeScript** (`src/domain`, and the messages in `src/contracts`): the student state machine, the process decision, the stop classification, the protocol | The parts that decide right and wrong are the most tested and depend on nothing |
 | D5 | **The teacher's laptop is the authority.** Students' computers report; the teacher's laptop decides who is in, who left and who may come back | A lab computer can be tampered with; the teacher's laptop is in the teacher's hands (R7) |
 | D6 | **The exam bar holds the top of the screen** (like the taskbar): maximised apps fill the space under it. With Explorer stopped there is no AppBar to be, so ExamMode sets the screen's work area itself (M4) | Word and VS Code stay normal windows; nothing has to be drawn over them (F-09, F-11) |
 | D7 | **Explorer is stopped during an exam** and started again afterwards | Removes the taskbar, Start, the desktop and most Win-key shortcuts in one step (F-07, F-14), as Safe Exam Browser does |
@@ -61,10 +63,10 @@
 ┌──────────────────────────────── a lab computer ─────────────────────────────────┐
 │                                                                                 │
 │  ExamMode.exe (the student's session)                                           │
-│  ├─ main process ── src/main/student                                            │
+│  ├─ main process ── src/application/student, put together in src/main            │
 │  │    ├─ session client   ── WebSocket to the teacher, heartbeat every 2 s      │
 │  │    ├─ lockdown         ── asks the Guard; AppBar; clipboard; checks           │
-│  │    ├─ process guard    ── src/lib/guard decides; WinApi closes (§2.5)        │
+│  │    ├─ process guard    ── src/domain/guard decides; Windows closes (§2.5)     │
 │  │    ├─ app launcher     ── profiles → start Word, VS Code… in the Exam folder │
 │  │    ├─ exam browser     ── only if the exam has websites; URL filter (§2.6)   │
 │  │    └─ files            ── Exam folder, backups, hand-in (§2.9)               │
@@ -77,7 +79,7 @@
           UDP broadcast :47801 (find)  │  HTTP + WebSocket :47800 (everything else)
 ┌──────────────────────────────────────▼──────────────────────────────────────────┐
 │  the teacher's laptop (Windows or macOS) — ExamMode in teacher mode             │
-│  ├─ main process ── src/main/teacher                                            │
+│  ├─ main process ── src/application/teacher, put together in src/main            │
 │  │    ├─ classroom server ── runs, attempts, the rules of §2.8, hand-ins        │
 │  │    ├─ beacon           ── announces open runs every 2 s                      │
 │  │    └─ store            ── SQLite (Drizzle): classes, exams, runs, events     │
@@ -85,15 +87,25 @@
 └─────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-**Layers and their imports** (enforced by an ESLint boundary rule):
+**Layers and their imports.** The arrows point inwards: a rule never knows how it is stored, sent or shown.
 
-| Layer | May import | Never imports |
-|---|---|---|
-| `src/lib/**` | only `src/lib`, `zod` | `electron`, Node built-ins, `koffi`, React, the DOM |
-| `src/main/**` | `src/lib`, Node, `electron`, `src/win` (by interface) | React |
-| `src/win/**` | `koffi`, Node | `electron`, React |
-| `src/guard/**` | `src/lib`, `src/win`, Node | `electron`, React |
-| `src/renderer/**` | `src/lib`, React, shadcn (`src/renderer/components/ui`) | Node, `electron` (only the preload API) |
+```
+domain ◄── contracts ◄── application (its ports) ◄── infrastructure ◄── the programs: main, guard
+   ▲           ▲
+   └───────────┴── renderer, preload
+```
+
+| Layer | Is | May import | Never imports |
+|---|---|---|---|
+| `src/domain/**` | the rules, pure | `src/domain`, `zod` | everything else: Node, `electron`, `koffi`, React, the DOM |
+| `src/contracts/**` | what is said between programs: the classroom's messages and routes (`network`), the screens' calls (`ipc`), the Guard's channel (`guard`) | `domain`, `zod` | as above |
+| `src/application/**` | the use cases: the run, the desk, the student's flow, the lock, the Guard's work, the licence. What they need of the system is a **port** in `application/ports` | `domain`, `contracts`, its ports | Node, `ws`, `koffi`, `electron`, `infrastructure` |
+| `src/infrastructure/**` | the adapters behind the ports: `windows`, `network`, `persistence`, `fs`, `crypto`, `guard` | `domain`, `contracts`, `application/ports` | the use cases themselves, `electron`, React |
+| `src/main/**` | ExamMode, the program. `compose/` puts the use cases and the adapters together without Electron — the tests and the simulated classroom build from it too; `shell/` is the Electron glue | all but the renderer | React |
+| `src/guard/**` | ExamModeGuard, the program | `domain`, `contracts`, `application`, `infrastructure` | `electron`, React, `src/main` |
+| `src/renderer/**`, `src/preload/**` | the screens, and their bridge | `domain`, `contracts`, React, shadcn (`src/renderer/components/ui`) | Node, `application`, `infrastructure` (only the preload API) |
+
+ESLint enforces it (`eslint/layers.mjs`), with planted bad imports as tests. No file is let off.
 
 ## 2.3 An exam from start to end
 
@@ -133,7 +145,7 @@ Start ────────────────────────�
 
 ### Step 2: the plan
 
-`src/lib/lockdown/plan.ts` turns the exam's rules and profiles into a **lockdown plan**, a list of reversible changes. It is pure, so it can be tested.
+`src/domain/lockdown/plan.ts` turns the exam's rules and profiles into a **lockdown plan**, a list of reversible changes. It is pure, so it can be tested.
 
 | Change | Done by | Undone by |
 |---|---|---|
@@ -155,11 +167,17 @@ Start ────────────────────────�
 
 So a computer is never left locked with no ExamMode on it, and a student who stopped suddenly always sees why. If the teacher lets them back in (F-18), ExamMode simply locks again.
 
-**ExamMode ↔ Guard:** the Guard listens on `127.0.0.1:47802`, which only this computer can reach (a named pipe made by a service can't be written to by an ordinary account). One JSON message a line: `lock(plan, secret)`, `unlock(secret)`, `status`, `watch(…, teacher, token)`. A caller says which process it is, and is heard only if that process's program is the installed `ExamMode.exe` in Program Files, which only an administrator can change; **only who locked can unlock**: the secret is made by ExamMode for each lock and never leaves its memory. The token (from `watch`) lets the Guard's `stopped` prove which attempt it is about. A plan is checked against the journal's schema before anything is done with it.
+**ExamMode ↔ Guard:** the Guard listens on `127.0.0.1:47802`, which only this computer can reach (a named pipe made by a service can't be written to by an ordinary account). One JSON message a line: `lock`, `unlock(secret)`, `status`, `watch(…, teacher, token)`. The Guard makes the plan itself, from what `lock` says the exam needs (§2.12a).
+
+- **The Guard knows who asks.** Windows says which process owns the other end of the connection; it is heard only if its program is the installed `ExamMode.exe` in Program Files, which only an administrator can change.
+- **ExamMode knows who answers,** in the same way, before it says a word: another program could listen on that port while the Guard is away, and be told the secret. An ordinary account may not open the system's processes, so their program is asked for by number (`src/infrastructure/windows/program.ts`). If it isn't `ExamModeGuard.exe`, or Windows doesn't say, the computer isn't locked and the check *The Guard* fails.
+- **Only who locked can unlock:** the secret is made by ExamMode for each lock and never leaves its memory. The token (from `watch`) lets the Guard's `stopped` prove which attempt it is about.
+- **The channel has limits:** a message is 64 KB at most, a connection that says nothing for a minute is closed, and there are 100 at once at most.
+- **The journal's folder** belongs to the system and the administrators, and nobody else can open it. A folder, a link or a journal that another account put there first is moved aside (`….not-ours-…`, for an administrator to look at) and never undone.
 
 ## 2.5 The process guard
 
-The question for every window that appears: **may it stay?** It is decided in `src/lib/guard/decide.ts`, a pure function.
+The question for every window that appears: **may it stay?** It is decided in `src/domain/guard/decide.ts`, a pure function.
 
 ```ts
 decide(proc: ProcInfo, ctx: { allowed: AppProfile[]; ancestors: ProcInfo[]; always: SystemList; env: Env; self: string[] }): Decision
@@ -191,7 +209,7 @@ decide(proc: ProcInfo, ctx: { allowed: AppProfile[]; ancestors: ProcInfo[]; alwa
 
 The exam browser exists **only when the exam has websites** (Q14). With the questions on paper, the default, there is no browser window, no *Questions* button, and ExamMode reaches only the teacher's laptop.
 
-Each tab's page is a view in the browser's own partition, with no access to ExamMode; the strip above it (tabs, back, forward, the address shown but not typed) and *This page isn't part of the exam* are ExamMode's own screens. Every request is decided by `src/lib/browser/sites.ts`.
+Each tab's page is a view in the browser's own partition, with no access to ExamMode; the strip above it (tabs, back, forward, the address shown but not typed) and *This page isn't part of the exam* are ExamMode's own screens. Every request is decided by `src/domain/browser/sites.ts`.
 
 The browser window has no address box, no DevTools, no downloads, no extensions, no pop-ups outside the list, and its own partition that is wiped at the end.
 
@@ -201,7 +219,7 @@ The browser window has no address box, no DevTools, no downloads, no extensions,
 
 **Finding exams (F-01):** the teacher's laptop sends a UDP broadcast to port 47801 every 2 s: `{ v, runId, title, teacher, class, port, teacherKeyFp }`. A student's ExamMode listens and lists what it hears. If nothing arrives, the student can type the teacher's computer name.
 
-**Everything else** goes over HTTP + WebSocket on port 47800. Messages are **zod schemas** in `src/lib/protocol`, shared by both sides. Every message carries `v` (the protocol version), and an old client is told to update.
+**Everything else** goes over HTTP + WebSocket on port 47800. Messages are **zod schemas** in `src/contracts/network`, shared by both sides. Every message carries `v` (the protocol version), and an old client is told to update.
 
 | From student | Meaning |
 |---|---|
@@ -221,7 +239,7 @@ The browser window has no address box, no DevTools, no downloads, no extensions,
 | `end`, `unlock` | the teacher's decisions: hand in now (time up, or *End the exam*); unlock. **Let back in** reaches an ExamMode that waits after `refused { left }` as `joined`, on the connection it asked on |
 | `receipt { code, files }` | the hand-in was checked |
 
-**The server's addresses** (`src/main/teacher/server.ts`):
+**The server's addresses** (`src/infrastructure/network/server.ts`):
 
 | Address | For |
 |---|---|
@@ -238,7 +256,7 @@ The browser window has no address box, no DevTools, no downloads, no extensions,
 
 ## 2.8 Left, stopped suddenly, or no contact
 
-This is the rule behind F-15, F-18, F-19 and F-20, a pure function on the teacher's side: `src/lib/session/attempt.ts`.
+This is the rule behind F-15, F-18, F-19 and F-20, a pure function on the teacher's side: `src/domain/session/attempt.ts`.
 
 | What the teacher's laptop sees | State | Why |
 |---|---|---|
@@ -261,12 +279,12 @@ The **students' clocks aren't trusted.** `endsAt` comes from the teacher, and ea
   *As built (M5):* Office's save command isn't built; 09 tells the student which apps are still open and which file a window's title marks as not saved. Once the teacher's laptop has the work, the exam's apps are closed, then the Exam folder is removed: an app open in the folder keeps Windows from removing it.
 - **Leaving / stopped suddenly:** the latest backup *is* the hand-in, marked as such (14). On *Leave*, ExamMode sends a last backup first.
 - **Backups that aren't in the hand-in** (a file deleted since, or put back as it was given) are moved to `Earlier backups\` in the student's folder: kept, but apart.
-- **A file's name** comes from a lab computer, so it is checked before it is written: inside the student's folder, and storable on Windows and macOS (`src/lib/files/names.ts`). An app's lock files (`~$Report.docx`) are never sent.
+- **A file's name** comes from a lab computer, so it is checked before it is written: inside the student's folder, and storable on Windows and macOS (`src/domain/files/names.ts`). An app's lock files (`~$Report.docx`) are never sent.
 - **Afterwards (F-21):** ExamMode deletes the Exam folder only once the teacher has confirmed it has the files: a receipt, including the automatic hand-in at time up or *End the exam*. A folder left behind by a crash is deleted by the next ExamMode start, once the teacher confirms it has the files.
 
 ## 2.10 App profiles
 
-Data files in `profiles/*.json`, checked by a zod schema in `src/lib/profiles`:
+Data files in `profiles/*.json`, checked by a zod schema in `src/domain/profiles`:
 
 ```json
 {
@@ -289,11 +307,11 @@ Data files in `profiles/*.json`, checked by a zod schema in `src/lib/profiles`:
 | OneEditor, MicroLab | update checks; MicroLab's PyPI installs; later an `--exam` argument (Q10) |
 | *no profile* | only allowed to run: matched by its .exe path and signer; no policies |
 
-**The app inventory (F-31a):** each lab computer's ExamMode reads its installed apps (the uninstall registry keys and App Paths) and tells each teacher's laptop it finds (`POST /inventory`): the exam profiles whose app is there, and the other apps with their program's place — never a browser, a remote tool, an AI app or a recorder. The teacher's laptop keeps the last report per computer, which gives *on 24 of 26 computers*.
+**The app inventory (F-31a):** each lab computer's ExamMode reads its installed apps (the uninstall registry keys and App Paths) and, once a student has joined on it, tells that teacher's laptop (`POST /inventory`, with the student's token — so nobody else on the network can fill the list; the computer's name is the attempt's, not the report's): the exam profiles whose app is there, and the other apps with their program's place — never a browser, a remote tool, an AI app or a recorder. The teacher's laptop keeps the last report per computer, which gives *on 24 of 26 computers*.
 
 ## 2.11 The teacher's data
 
-SQLite in the teacher's app data folder, through Drizzle. SQLite is Node's own (`node:sqlite`, in Electron too), so there is no native module to build. The tables are in `src/main/teacher/store/schema.ts`; `npm run db:generate` writes the next migration, which is part of the program.
+SQLite in the teacher's app data folder, through Drizzle. SQLite is Node's own (`node:sqlite`, in Electron too), so there is no native module to build. The tables are in `src/infrastructure/persistence/schema.ts`; `npm run db:generate` writes the next migration, which is part of the program.
 
 | Table | Columns (main) |
 |---|---|
@@ -315,7 +333,7 @@ As in MicroLab (its Rev 16, §1.16), reusing its author key and `npm run licence
 2. *I'm a teacher…* makes a key pair on the teacher's laptop and sends a request. The author signs a **teacher licence** (`.emlicence`).
 3. The teacher's laptop **signs its beacon and its replies**. A student's ExamMode checks the author's signature on the licence and the teacher's signature on the messages, and **pins the teacher's key for the run**, so another laptop can't take over a run halfway through (F-44).
 
-*As built (M7):* MicroLab's tool and key didn't exist yet, so these are ExamMode's own (`scripts/licence/`, `src/lib/trust/`); the author's public keys, the withdrawn licences and the request address are build settings in `src/lib/trust/author.json`.
+*As built (M7):* MicroLab's tool and key didn't exist yet, so these are ExamMode's own (`scripts/licence/`, `src/domain/trust/`); the author's public keys, the withdrawn licences and the request address are build settings in `src/domain/trust/author.json`.
 
 - **Keys:** Ed25519. A signature is over `what\n` + the value's canonical JSON (keys in order), so a signature made for one kind of message can't be shown as another.
 - **The teacher's key** is made by *I'm a teacher…* and kept in the settings folder, its private half sealed by the system's keychain (Electron's `safeStorage`) — no passcode. The request is text for an email; the licence (`.emlicence`) is JSON: `{ v, app, id, name, school, key, issuedAt, sig }`.
@@ -330,12 +348,12 @@ As in MicroLab (its Rev 16, §1.16), reusing its author key and `npm run licence
 
 Three reviews of the whole code (security, maintainability, scalability) and what was done about them are in `docs/acceptance/M8.md`. What they changed in the design:
 
-- **ExamMode ↔ Guard.** The Guard is never handed a plan. `lock` carries only what an exam needs — the run's id (a UUID), the account's SID, the teacher's IPv4 address and port, whether the exam has websites, the ids of the built-in profiles — each checked; the Guard makes the plan itself (`planAsked`), for the program that asked *as the Guard saw it*. Who is asking is found from the connection (Windows' table of connections and their processes, `src/win/tcp.ts`), not from what the caller says. The journal's folder is closed to every account but the system and the administrators. An unlock that can't undo everything keeps its secret and keeps trying.
+- **ExamMode ↔ Guard.** The Guard is never handed a plan. `lock` carries only what an exam needs — the run's id (a UUID), the account's SID, the teacher's IPv4 address and port, whether the exam has websites, the ids of the built-in profiles — each checked; the Guard makes the plan itself (`planAsked`), for the program that asked *as the Guard saw it*. Who is asking is found from the connection (Windows' table of connections and their processes, `src/infrastructure/windows/tcp.ts`), not from what the caller says. The journal's folder is closed to every account but the system and the administrators. An unlock that can't undo everything keeps its secret and keeps trying.
 - **The classroom server.** Every string and list of the protocol has a size. An upload has limits: files per request, bytes per file and per request, bytes kept per student, room left on the disk. A hand-in lists every file and carries only the ones the laptop doesn't have from a backup. Files go up in parts (200 files or 64 MB). A connection that doesn't join is closed; a join in the name of a student whose ExamMode is alive is refused. A failure to keep files is a 500 and an event for the teacher, not a silent retry.
 - **Trust.** The signed announcement carries the laptop's own addresses, and counts only when it comes from one of them. A connection's signatures are bound to exactly the join they answer (the student's random word, the run, the student, the computer, the ExamMode). The exam a lab computer remembers is kept with its announcement and checked again, not believed.
 - **The teacher's state.** Brought up to date at most four times a second, from what changed: the classes, exams and lab apps are read once; the run's events from where they were last read; a student's kept files when some were taken.
 - **An installed ExamMode** reads none of the development switches, has no menu and no developer tools, and its windows aren't closed by a key while the computer is locked. What goes wrong is written to `exammode.log` in its settings folder.
-- **Layers, enforced by ESLint:** `src/main/teacher` and `src/main/student` don't import each other or Electron; `src/win`, `src/guard` and `src/trust` don't import `src/main`. The screens' calls are one list (`src/lib/app/calls.ts`) checked against the API types and the handlers; the event kinds are one list (`src/lib/exam/events.ts`) checked against the feed's words.
+- **Layers, enforced by ESLint:** §2.2's, since revision 11. The screens' calls are one list (`src/contracts/ipc/calls.ts`) checked against the API types and the handlers; the event kinds are one list (`src/domain/exam/events.ts`) checked against the feed's words.
 
 ## 2.13 Project structure
 
@@ -345,33 +363,46 @@ exammode/
 ├── docs/                       # 01 requirements, 02 architecture, MILESTONES, acceptance/
 ├── profiles/                   # app profiles (§2.10) — data
 ├── src/
-│   ├── lib/                    # pure TypeScript — no Electron, Node or DOM (D4)
+│   ├── domain/                 # the rules: pure TypeScript (D4)
 │   │   ├── session/            # attempt state machine, stop classification (§2.8), time
-│   │   ├── guard/              # decide() (§2.5), system and always-close lists
-│   │   ├── lockdown/           # the plan (§2.4), journal entries and their undo
-│   │   ├── protocol/           # zod messages (§2.7), versions
-│   │   ├── profiles/           # profile schema, matching, launch arguments
-│   │   ├── files/              # changed files, receipt codes
+│   │   ├── guard/              # decide() (§2.5), system and always-close lists, the keys
+│   │   ├── lockdown/           # the checks, the plan (§2.4), journal entries and their undo
+│   │   ├── profiles/           # profile schema, matching, launch arguments, the inventory
+│   │   ├── files/              # changed files, names, batches, receipt codes
 │   │   ├── browser/            # the exam's websites: what the exam browser opens (§2.6)
-│   │   ├── app/                # the screens' state and the preload API, as types
-│   │   └── exam/               # exam and class rules, CSV import and export
-│   ├── win/                    # WinApi: koffi adapters (windows, processes, hooks, AppBar, registry, displays)
+│   │   ├── exam/               # event kinds, class lists, the log as a spreadsheet
+│   │   └── trust/              # the licence and its request; the author's build settings
+│   ├── contracts/
+│   │   ├── network/            # zod messages (§2.7), the routes and their errors
+│   │   ├── ipc/                # the screens' state and calls
+│   │   └── guard/              # the Guard's channel
+│   ├── application/            # the use cases, tested with fakes or real adapters
+│   │   ├── ports/              # what they need of the system: store, files, network, Windows, signatures
+│   │   ├── teacher/            # desk (what the screens show), classroom (a run), library, exam form, seats, files
+│   │   ├── student/            # flow (what the screens show), session, exam, the lock and its rules, launcher
+│   │   ├── guard/              # the Guard's work: the journal before each change, undo, the watchdog
+│   │   └── licence/            # the teacher's key and licence on this laptop
+│   ├── infrastructure/         # the adapters behind the ports
+│   │   ├── windows/            # koffi, reg, netsh: windows, processes, hooks, registry, firewall, Explorer
+│   │   ├── network/            # the server, the beacon, discovery, the client of a teacher's laptop
+│   │   ├── persistence/        # SQLite through Drizzle: schema, migrations, store
+│   │   ├── fs/                 # Hand-ins, the Exam folder, files to give, apps' settings
+│   │   ├── crypto/             # Ed25519: signing and checking licences, announcements, messages
+│   │   └── guard/              # the channel's two ends, the journal file
 │   ├── main/
-│   │   ├── student/            # flow (the state the screens show), session client, files, exam work, lockdown, process guard loop, launcher
-│   │   ├── teacher/            # desk (the state the screens show), classroom, server, beacon, store (Drizzle), hand-ins
-│   │   └── shell/              # Electron glue: windows, IPC, the exam browser's views — proven by e2e, not unit tests
-│   ├── guard/                  # ExamModeGuard.exe, the Windows service: its channel, journal, firewall, policies, Explorer, watchdog
-│   ├── trust/                  # Ed25519: signing and checking licences, announcements, messages (uses Node's crypto; the shapes are in lib/trust)
+│   │   ├── compose/            # use cases + adapters, without Electron
+│   │   └── shell/              # Electron glue: windows, IPC, the exam browser's views — proven by e2e
+│   ├── guard/                  # ExamModeGuard.exe, the Windows service
 │   ├── preload/
 │   └── renderer/
 │       ├── components/ui/      # shadcn/ui components (generated, themed)
-│       ├── student/            # 01–10b
-│       └── teacher/            # 11–14
+│       └── screens/            # student/ (01–10b), teacher/ (11–14)
 ├── tests/
-│   ├── unit/                   # src/lib
-│   ├── integration/            # server ↔ simulated students on localhost; Guard journal on a temp folder
-│   ├── windows/                # real WinApi on Windows (CI windows-latest, a lab computer): windows, hooks, firewall, registry
-│   ├── acceptance/             # whole stories with simulated students (§MILESTONES 3)
+│   ├── support/                # helpers the tests share
+│   ├── unit/                   # domain, contracts, crypto; the lock's rules on a computer made of plain data
+│   ├── integration/            # server ↔ simulated students on localhost; the use cases with real adapters; the Guard
+│   ├── windows/                # real Windows (CI, a lab computer): windows, hooks, firewall, registry, the Guard's channel
+│   ├── acceptance/             # whole stories with simulated students (§MILESTONES 3); the load test
 │   ├── component/              # React screens with Testing Library
 │   └── e2e/                    # Playwright for Electron
 ├── spikes/                     # M0 only; never imported by src/
@@ -399,8 +430,10 @@ exammode/
 | To add | Change |
 |---|---|
 | An app profile | a JSON file in `profiles/` + a test that its `match` finds the app's recorded process info (`tests/fixtures/procs/`) |
-| A shortcut to block | `src/lib/guard/keys.ts` + its test |
-| A background app to always close | `src/lib/guard/lists.ts` + its test |
-| A message | `src/lib/protocol` (bump `v` if old clients can't ignore it) + both handlers + an integration test |
-| A lockdown change | `src/lib/lockdown/plan.ts` (with its undo) + `src/guard` executor + a windows test that applies and undoes it |
+| A shortcut to block | `src/domain/guard/keys.ts` + its test |
+| A background app to always close | `src/domain/guard/lists.ts` + its test |
+| A message | `src/contracts/network/messages.ts` (bump `v` if old clients can't ignore it) + both handlers + an integration test |
+| An address of the server | `src/contracts/network/http.ts`, then `src/infrastructure/network/server.ts` (it only carries; the decision is the run's) |
+| Something a rule needs of the system | a port in `src/application/ports`, its adapter in `src/infrastructure`, and one line in `src/main/compose` |
+| A lockdown change | `src/domain/lockdown/plan.ts` (with its undo) + its executor in `src/infrastructure/windows/system.ts` + a windows test that applies and undoes it |
 | A screen | prototype first, then `src/renderer/...` with shadcn components |
